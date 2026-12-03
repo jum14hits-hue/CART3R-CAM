@@ -643,29 +643,33 @@ matrix.setSaturation(saturationValue / 100f)
         )
     }
 
-    private fun applyColorToBitmap(
-        source: Bitmap,
-        matrix: ColorMatrix
-    ): Bitmap {
-        val output = Bitmap.createBitmap(
-            source.width,
-            source.height,
-            Bitmap.Config.ARGB_8888
-        )
+   private fun applyColorToBitmap(
+    source: Bitmap,
+    matrix: ColorMatrix
+): Bitmap {
+    val output = Bitmap.createBitmap(
+        source.width,
+        source.height,
+        Bitmap.Config.ARGB_8888
+    )
 
-        val canvas = Canvas(output)
-        val paint = Paint(
-           Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
-        )
+    val canvas = Canvas(output)
 
-        canvas.drawBitmap(
-            bitmap,
-            null,
-            android.graphics.Rect(0, 0, width, height),
-            paint
-        )
+    val paint = Paint(
+        Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+    ).apply {
+        colorFilter = ColorMatrixColorFilter(matrix)
     }
 
+    canvas.drawBitmap(
+        source,
+        0f,
+        0f,
+        paint
+    )
+
+    return output
+}
     private fun saveBitmap(bitmap: Bitmap) {
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,
