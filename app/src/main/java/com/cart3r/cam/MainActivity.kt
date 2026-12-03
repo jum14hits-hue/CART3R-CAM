@@ -5,11 +5,11 @@ import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -22,7 +22,6 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
@@ -36,14 +35,22 @@ import androidx.core.content.ContextCompat
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var previewView: PreviewView
-    private lateinit var statusText: TextView
     private lateinit var root: LinearLayout
+    private lateinit var previewFrame: FrameLayout
+    private lateinit var previewView: PreviewView
+    private lateinit var gridOverlay: GridOverlay
+    private lateinit var statusText: TextView
+    private lateinit var zoomRow: LinearLayout
+    private lateinit var colorPanel: LinearLayout
+    private lateinit var captureButton: Button
+    private lateinit var flashButton: Button
+    private lateinit var gridButton: Button
+
     private lateinit var cameraExecutor: ExecutorService
-    private lateinit var permissionLauncher: ActivityResultLauncher<String>
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -60,35 +67,25 @@ class MainActivity : AppCompatActivity() {
     private var warmthValue = 0
     private var vignetteValue = 0
 
-    private lateinit var zoomRow: LinearLayout
-    private lateinit var colorPanel: LinearLayout
-    private lateinit var captureButton: Button
-    private lateinit var flashButton: Button
-    private lateinit var gridButton: Button
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            if (it) startCamera()
+            else Toast.makeText(
+                this,
+                "Cần quyền camera để sử dụng ứng dụng",
+                Toast.LENGTH_LONG
+            ).show()
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
-
-        permissionLauncher = registerForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            if (granted) {
-                startCamera()
-            } else {
-                Toast.makeText(
-                    this,
-                    "Cần quyền camera để sử dụng ứng dụng",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
-buildUi()
+        buildUi()
 
         if (ContextCompat.checkSelfPermission(
                 this,
-                Manifest.permission.CAMERA
+Manifest.permission.CAMERA
             ) == PackageManager.PERMISSION_GRANTED
         ) {
             startCamera()
@@ -97,11 +94,24 @@ buildUi()
         }
     }
 
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    private fun makeButton(label: String): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(38, 38, 38))
+        }
+    }
+
     private fun buildUi() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
         }
 
         val topBar = LinearLayout(this).apply {
@@ -109,7 +119,7 @@ buildUi()
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val appTitle = TextView(this).apply {
+        val title = TextView(this).apply {
             text = "CART3R CAM"
             textSize = 21f
             setTextColor(Color.WHITE)
@@ -117,23 +127,17 @@ buildUi()
         }
 
         statusText = TextView(this).apply {
-            text = "Đang khởi tạo camera..."
+            text = "Đang khởi tạo..."
             textSize = 11f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
 
-        topBar.addView(
-            appTitle,
-            LinearLayout.LayoutParams(0, dp(48), 1f)
-        )
-        topBar.addView(
-            statusText,
-            LinearLayout.LayoutParams(0, dp(48), 1f)
-        )
+        topBar.addView(title, LinearLayout.LayoutParams(0, dp(48), 1f))
+        topBar.addView(statusText, LinearLayout.LayoutParams(0, dp(48), 1f))
         root.addView(topBar)
 
-        val previewFrame = FrameLayout(this).apply {
+        previewFrame = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
 
@@ -144,6 +148,18 @@ buildUi()
 
         previewFrame.addView(
             previewView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        gridOverlay = GridOverlay().apply {
+            visibility = View.GONE
+        }
+
+        previewFrame.addView(
+            gridOverlay,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -168,7 +184,7 @@ buildUi()
             val button = makeButton(label)
             button.setOnClickListener {
                 setZoom(label.removeSuffix("x").toFloat())
-            }
+}
             zoomRow.addView(
                 button,
                 LinearLayout.LayoutParams(0, dp(44), 1f)
@@ -185,20 +201,20 @@ buildUi()
         flashButton.setOnClickListener { toggleFlash() }
 
         gridButton = makeButton("Lưới OFF")
-gridButton.setOnClickListener { toggleGrid() }
+        gridButton.setOnClickListener { toggleGrid() }
 
         val switchButton = makeButton("Đổi cam")
         switchButton.setOnClickListener { switchCamera() }
 
-        actionRow.addView(flashButton, LinearLayout.LayoutParams(0, dp(48), 1f))
-        actionRow.addView(gridButton, LinearLayout.LayoutParams(0, dp(48), 1f))
-        actionRow.addView(switchButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        actionRow.addView(flashButton, LinearLayout.LayoutParams(0, dp(46), 1f))
+        actionRow.addView(gridButton, LinearLayout.LayoutParams(0, dp(46), 1f))
+        actionRow.addView(switchButton, LinearLayout.LayoutParams(0, dp(46), 1f))
         root.addView(actionRow)
 
         colorPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(dp(4), dp(6), dp(4), dp(6))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         root.addView(colorPanel)
 
@@ -212,36 +228,22 @@ gridButton.setOnClickListener { toggleGrid() }
 
         captureButton = makeButton("● CHỤP ẢNH").apply {
             textSize = 17f
-            setTextColor(Color.WHITE)
         }
         captureButton.setOnClickListener { capturePhoto() }
 
         bottomRow.addView(
             studioButton,
-            LinearLayout.LayoutParams(0, dp(58), 1f)
+            LinearLayout.LayoutParams(0, dp(54), 1f)
         )
         bottomRow.addView(
             captureButton,
-            LinearLayout.LayoutParams(0, dp(58), 1.4f)
+            LinearLayout.LayoutParams(0, dp(54), 1.4f)
         )
         root.addView(bottomRow)
 
         setContentView(root)
     }
 
-    private fun makeButton(label: String): Button {
-        return Button(this).apply {
-            text = label
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(38, 38, 38))
-        }
-    }
-
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
-    }
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
 
@@ -250,8 +252,8 @@ gridButton.setOnClickListener { toggleGrid() }
                 cameraProvider = future.get()
                 bindCamera()
             } catch (e: Exception) {
-                statusText.text = "Không thể khởi động camera"
-                Toast.makeText(this, e.message ?: "Lỗi camera", Toast.LENGTH_LONG).show()
+                statusText.text = "Không khởi động được camera"
+                showMessage(e.message ?: "Lỗi camera")
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -274,7 +276,7 @@ gridButton.setOnClickListener { toggleGrid() }
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(
                     if (flashEnabled && lensFacing == CameraSelector.LENS_FACING_BACK)
-                        ImageCapture.FLASH_MODE_ON
+ImageCapture.FLASH_MODE_ON
                     else
                         ImageCapture.FLASH_MODE_OFF
                 )
@@ -294,13 +296,11 @@ gridButton.setOnClickListener { toggleGrid() }
                     "CAMERA TRƯỚC"
 
             updateZoomButtons()
+            updateColorEffect()
+
         } catch (e: Exception) {
             statusText.text = "Camera không hỗ trợ"
-            Toast.makeText(
-                this,
-                e.message ?: "Không thể kết nối camera",
-                Toast.LENGTH_LONG
-            ).show()
+            showMessage(e.message ?: "Không thể kết nối camera")
         }
     }
 
@@ -315,67 +315,63 @@ gridButton.setOnClickListener { toggleGrid() }
         flashButton.text = "Flash OFF"
         bindCamera()
     }
-
-    private fun setZoom(requestedZoom: Float) {
+    
+    private fun setZoom(requested: Float) {
         val currentCamera = camera ?: return
-        val zoomState = currentCamera.cameraInfo.zoomState.value ?: return
+        val state = currentCamera.cameraInfo.zoomState.value ?: return
 
-        val actualZoom = requestedZoom.coerceIn(
-            zoomState.minZoomRatio,
-            zoomState.maxZoomRatio
+        val actual = requested.coerceIn(
+            state.minZoomRatio,
+            state.maxZoomRatio
         )
 
-        currentCamera.cameraControl.setZoomRatio(actualZoom)
+        currentCamera.cameraControl.setZoomRatio(actual)
         updateZoomButtons()
     }
 
     private fun updateZoomButtons() {
-        val currentCamera = camera ?: return
-        val zoom = currentCamera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+        val zoom = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
 
         for (i in 0 until zoomRow.childCount) {
             val button = zoomRow.getChildAt(i) as? Button ?: continue
             val value = button.text.toString()
-.removeSuffix("x")
+                .removeSuffix("x")
                 .toFloatOrNull() ?: continue
 
             button.setBackgroundColor(
-                if (kotlin.math.abs(zoom - value) < 0.15f)
+                if (abs(zoom - value) < 0.15f)
                     Color.rgb(0, 125, 220)
                 else
                     Color.rgb(38, 38, 38)
             )
         }
-
-        currentCamera.cameraInfo.zoomState.observe(this) {
-            updateZoomButtons()
-        }
     }
 
     private fun toggleFlash() {
-        flashEnabled = !flashEnabled
+        val currentCamera = camera
 
-        flashButton.text =
-            if (flashEnabled) "Flash ON" else "Flash OFF"
+        if (currentCamera == null ||
+            !currentCamera.cameraInfo.hasFlashUnit()
+        ) {
+            showMessage("Camera này không có đèn flash")
+            return
+        }
+
+        flashEnabled = !flashEnabled
+        flashButton.text = if (flashEnabled) "Flash ON" else "Flash OFF"
 
         imageCapture?.flashMode =
-            if (flashEnabled && lensFacing == CameraSelector.LENS_FACING_BACK)
-                ImageCapture.FLASH_MODE_ON
-            else
-                ImageCapture.FLASH_MODE_OFF
+            if (flashEnabled) ImageCapture.FLASH_MODE_ON
+            else ImageCapture.FLASH_MODE_OFF
     }
 
     private fun toggleGrid() {
         gridEnabled = !gridEnabled
+        gridOverlay.visibility =
+            if (gridEnabled) View.VISIBLE else View.GONE
         gridButton.text = if (gridEnabled) "Lưới ON" else "Lưới OFF"
-        previewView.overlay.clear()
-
-        if (gridEnabled) {
-            previewView.overlay.add(
-                GridOverlay(this)
-            )
-        }
     }
+
     private fun toggleColorPanel() {
         colorPanelVisible = !colorPanelVisible
         colorPanel.visibility =
@@ -391,7 +387,7 @@ gridButton.setOnClickListener { toggleGrid() }
 
         val heading = TextView(this).apply {
             text = "COLOR STUDIO"
-            textSize = 16f
+            textSize = 15f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
         }
@@ -417,13 +413,13 @@ gridButton.setOnClickListener { toggleGrid() }
             }
             styleRow.addView(
                 button,
-                LinearLayout.LayoutParams(0, dp(42), 1f)
+                LinearLayout.LayoutParams(0, dp(40), 1f)
             )
         }
         colorPanel.addView(styleRow)
 
         addColorSlider("Exposure", -100, 100, exposureValue) {
-            exposureValue = it
+exposureValue = it
             updateColorEffect()
         }
 
@@ -460,7 +456,7 @@ gridButton.setOnClickListener { toggleGrid() }
 
         val title = TextView(this).apply {
             text = "$label: $initial"
-            textSize = 11f
+            textSize = 10f
             setTextColor(Color.WHITE)
         }
 
@@ -482,7 +478,7 @@ gridButton.setOnClickListener { toggleGrid() }
                 }
 
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             }
         )
 
@@ -494,38 +490,38 @@ override fun onStopTrackingTouch(seekBar: SeekBar?) {}
     private fun applyColorStyle(style: String) {
         when (style) {
             "Standard" -> {
+                exposureValue = 0
                 contrastValue = 100
                 saturationValue = 100
                 warmthValue = 0
-                exposureValue = 0
             }
 
             "Rich Contrast" -> {
+                exposureValue = -5
                 contrastValue = 135
                 saturationValue = 110
                 warmthValue = 0
-                exposureValue = -5
             }
 
             "Vibrant" -> {
+                exposureValue = 3
                 contrastValue = 115
                 saturationValue = 155
                 warmthValue = 5
-                exposureValue = 3
             }
 
             "Warm" -> {
+                exposureValue = 3
                 contrastValue = 105
                 saturationValue = 115
                 warmthValue = 35
-                exposureValue = 3
             }
 
             "Cool" -> {
+                exposureValue = 0
                 contrastValue = 110
                 saturationValue = 105
                 warmthValue = -35
-                exposureValue = 0
             }
         }
 
@@ -535,8 +531,7 @@ override fun onStopTrackingTouch(seekBar: SeekBar?) {}
 
     private fun createColorMatrix(): ColorMatrix {
         val matrix = ColorMatrix()
-
-        matrix.setSaturation(saturationValue / 100f)
+matrix.setSaturation(saturationValue / 100f)
 
         val contrast = contrastValue / 100f
         val brightness = exposureValue * 2.55f
@@ -567,132 +562,35 @@ override fun onStopTrackingTouch(seekBar: SeekBar?) {}
     }
 
     private fun updateColorEffect() {
-    val filter = ColorMatrixColorFilter(createColorMatrix())
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        previewView.setRenderEffect(
-            android.graphics.RenderEffect.createColorFilterEffect(filter)
-        )
-    }
-}
-private fun applyColorToBitmap(
-        source: Bitmap,
-        matrix: ColorMatrix
-    ): Bitmap {
-        val output = Bitmap.createBitmap(
-            source.width,
-            source.height,
-            Bitmap.Config.ARGB_8888
-        )
-
-        val canvas = android.graphics.Canvas(output)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        paint.colorFilter = ColorMatrixColorFilter(matrix)
-
-        canvas.drawBitmap(source, 0f, 0f, paint)
-        return output
-    }
-
-    private fun saveBitmap(bitmap: Bitmap): Boolean {
-        val values = ContentValues().apply {
-            put(
-                MediaStore.Images.Media.DISPLAY_NAME,
-                "CART3R_${System.currentTimeMillis()}.jpg"
-            )
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/CART3R CAM"
-                )
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-        }
-
-        val uri = contentResolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            values
-        ) ?: return false
-
-        return try {
-            contentResolver.openOutputStream(uri)?.use { stream ->
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 98, stream)) {
-                    throw Exception("Không ghi được ảnh")
-                }
-            } ?: throw Exception("Không mở được file")
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                contentResolver.update(uri, values, null, null)
-            }
-
-            true
-        } catch (e: Exception) {
-            contentResolver.delete(uri, null, null)
-            false
-        }
-    }
-
-    private fun openGallery() {
-        val intent = android.content.Intent(
-            android.content.Intent.ACTION_VIEW
-        ).apply {
-            type = "image/*"
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
-        try {
-            startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(
-                this,
-                "Không tìm thấy ứng dụng thư viện",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
-
-    private fun android.view.View.setColorFilterCompat(
-        filter: ColorMatrixColorFilter
-    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            setRenderEffect(
+            val filter = ColorMatrixColorFilter(createColorMatrix())
+            previewView.setRenderEffect(
                 android.graphics.RenderEffect.createColorFilterEffect(filter)
             )
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        cameraExecutor.shutdown()
-    }
-private fun capturePhoto() {
+    private fun capturePhoto() {
         val capture = imageCapture ?: run {
-            Toast.makeText(this, "Camera chưa sẵn sàng", Toast.LENGTH_SHORT).show()
+            showMessage("Camera chưa sẵn sàng")
             return
         }
 
         captureButton.isEnabled = false
 
-        val output = ImageCapture.OutputFileOptions.Builder(
-            createOutputFile()
-        ).build()
-
+        val outputFile = createOutputFile()
+        val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
         val savedMatrix = createColorMatrix().array.copyOf()
 
         capture.takePicture(
-            output,
+            options,
             cameraExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(
                     outputFileResults: ImageCapture.OutputFileResults
                 ) {
-                    val file = output.file
-
                     try {
-                        val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+                        val bitmap = BitmapFactory.decodeFile(outputFile.absolutePath)
                             ?: throw Exception("Không đọc được ảnh")
 
                         val processed = applyColorToBitmap(
@@ -704,37 +602,29 @@ private fun capturePhoto() {
 
                         bitmap.recycle()
                         processed.recycle()
-                        file.delete()
+                        outputFile.delete()
 
                         runOnUiThread {
                             captureButton.isEnabled = true
-                            Toast.makeText(
-                                this@MainActivity,
+                            showMessage(
                                 if (saved) "Đã lưu ảnh CART3R CAM"
-                                else "Không thể lưu ảnh",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                                else "Không thể lưu ảnh"
+                            )
                         }
                     } catch (e: Exception) {
+                        outputFile.delete()
                         runOnUiThread {
                             captureButton.isEnabled = true
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Lỗi xử lý ảnh: ${e.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            showMessage("Lỗi xử lý ảnh: ${e.message}")
                         }
-                    }
+}
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    outputFile.delete()
                     runOnUiThread {
                         captureButton.isEnabled = true
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Chụp ảnh thất bại: ${exception.message}",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        showMessage("Chụp ảnh thất bại: ${exception.message}")
                     }
                 }
             }
@@ -745,52 +635,119 @@ private fun capturePhoto() {
         val directory = getExternalFilesDir(Environment.DIRECTORY_PICTURES)
             ?: filesDir
 
-        if (!directory.exists()) {
-            directory.mkdirs()
-        }
+        if (!directory.exists()) directory.mkdirs()
 
         return File(
             directory,
             "CART3R_${System.currentTimeMillis()}.jpg"
         )
     }
-private inner class GridOverlay(
-        context: android.content.Context
-    ) : View(context) {
 
-        private val gridPaint = Paint().apply {
+    private fun applyColorToBitmap(
+        source: Bitmap,
+        matrix: ColorMatrix
+    ): Bitmap {
+        val output = Bitmap.createBitmap(
+            source.width,
+            source.height,
+            Bitmap.Config.ARGB_8888
+        )
+
+        val canvas = Canvas(output)
+        val paint = Paint(
+           Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+        )
+
+        canvas.drawBitmap(
+            bitmap,
+            null,
+            android.graphics.Rect(0, 0, width, height),
+            paint
+        )
+    }
+
+    private fun saveBitmap(bitmap: Bitmap) {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+                "CART3R_${System.currentTimeMillis()}.jpg")
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(
+                android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                android.os.Environment.DIRECTORY_PICTURES + "/CART3R CAM"
+            )
+        }
+
+        val uri = contentResolver.insert(
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            values
+        )
+
+        if (uri == null) {
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    "Không thể lưu ảnh",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        try {
+            contentResolver.openOutputStream(uri)?.use { output ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)
+            }
+
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    "Đã lưu ảnh vào thư viện",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        } catch (e: Exception) {
+            contentResolver.delete(uri, null, null)
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    "Lỗi lưu ảnh: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun showMessage(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cameraExecutor.shutdown()
+    }
+
+    private inner class GridOverlay : View(this@MainActivity) {
+
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             alpha = 150
             strokeWidth = dp(1).toFloat()
             style = Paint.Style.STROKE
         }
 
-        override fun onDraw(canvas: android.graphics.Canvas) {
+        override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
 
-            val thirdWidth = width / 3f
-            val thirdHeight = height / 3f
+            if (!gridEnabled) return
 
-            canvas.drawLine(
-                thirdWidth, 0f,
-                thirdWidth, height.toFloat(),
-                gridPaint
-            )
-            canvas.drawLine(
-                thirdWidth * 2f, 0f,
-                thirdWidth * 2f, height.toFloat(),
-                gridPaint
-            )
-            canvas.drawLine(
-                0f, thirdHeight,
-                width.toFloat(), thirdHeight,
-                gridPaint
-            )
-            canvas.drawLine(
-                0f, thirdHeight * 2f,
-                width.toFloat(), thirdHeight * 2f,
-                gridPaint
-            )
+            val w = width.toFloat()
+            val h = height.toFloat()
+
+            canvas.drawLine(w / 3f, 0f, w / 3f, h, gridPaint)
+            canvas.drawLine(w * 2f / 3f, 0f, w * 2f / 3f, h, gridPaint)
+
+            canvas.drawLine(0f, h / 3f, w, h / 3f, gridPaint)
+            canvas.drawLine(0f, h * 2f / 3f, w, h * 2f / 3f, gridPaint)
         }
     }
 }
