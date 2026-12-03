@@ -32,6 +32,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
@@ -51,6 +52,7 @@ import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
@@ -86,6 +88,11 @@ class MainActivity : AppCompatActivity() {
     private var aiEnabled = false
     private var flashEnabled = false
     private var isRecording = false
+    private var selectedVideoQuality: Quality = Quality.FHD
+    private var audioEnabled = true
+    private var currentStyle = "Tự nhiên"
+    private var focusLocked = false
+    private var wasPinching = false
 
     private var currentZoom = 1f
     private var minZoom = 1f
@@ -94,6 +101,7 @@ class MainActivity : AppCompatActivity() {
     private var exposureValue = 0
     private var saturationValue = 100
     private var contrastValue = 100
+    private var whiteBalanceWarmth = 0
 
     private val detector by lazy {
         val options = ObjectDetectorOptions.Builder()
@@ -406,12 +414,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val settings = button("Màu")
-        settings.setOnClickListener {
-            showColorPanel()
+        val controls = button("Pro / Video")
+        controls.setOnClickListener {
+            if (currentMode == "Video") showVideoPanel() else showProPanel()
         }
 
+        val settings = button("Styles")
+        settings.setOnClickListener { showColorPanel() }
+
         bottom.addView(gallery, weightParams())
+        bottom.addView(controls, weightParams())
         bottom.addView(
             shutter,
             LinearLayout.LayoutParams(0, dp(58), 1.5f)
@@ -533,7 +545,7 @@ class MainActivity : AppCompatActivity() {
                 val recorder = Recorder.Builder()
                     .setQualitySelector(
                         QualitySelector.from(
-                            Quality.FHD,
+                            selectedVideoQuality,
                             androidx.camera.video.FallbackStrategy
                                 .lowerQualityOrHigherThan(
                                     Quality.SD
@@ -674,8 +686,39 @@ class MainActivity : AppCompatActivity() {
 
         previewView.setOnTouchListener { _, event ->
             detector.onTouchEvent(event)
+            if (detector.isInProgress || event.pointerCount > 1) {
+                wasPinching = true
+            }
+            if (event.action == MotionEvent.ACTION_UP) {
+                if (!wasPinching && event.pointerCount == 1) {
+                    focusAt(event.x, event.y)
+                }
+                wasPinching = false
+            } else if (event.action == MotionEvent.ACTION_CANCEL) {
+                wasPinching = false
+            }
             true
         }
+    }
+
+    private fun focusAt(x: Float, y: Float) {
+        val activeCamera = camera ?: return
+        val point = previewView.meteringPointFactory.createPoint(x, y)
+        val actionBuilder = FocusMeteringAction.Builder(
+            point,
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        )
+        if (focusLocked) actionBuilder.disableAutoCancel()
+        else actionBuilder.setAutoCancelDuration(4, TimeUnit.SECONDS)
+        val action = actionBuilder.build()
+
+        activeCamera.cameraControl.startFocusAndMetering(action)
+            .addListener({
+                runOnUiThread {
+                    guideOverlay.showFocusPoint(x, y)
+                    statusText.text = "ĐÃ LẤY NÉT / ĐO SÁNG"
+                }
+            }, ContextCompat.getMainExecutor(this))
     }
 
     // FLASH
@@ -723,6 +766,11 @@ class MainActivity : AppCompatActivity() {
             if (mode == "Video") "● QUAY"
             else "● CHỤP"
 
+        statusText.text = when (mode) {
+            "Pro" -> "PRO · CHẠM ĐỂ LẤY NÉT / ĐO SÁNG"
+            "Video" -> "VIDEO · ${selectedVideoQualityLabel()}"
+            else -> "CAMERA SẴN SÀNG"
+        }
         bindCamera()
     }
 
@@ -817,7 +865,7 @@ class MainActivity : AppCompatActivity() {
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
 
-        if (audioGranted) {
+        if (audioGranted && audioEnabled) {
             pending = pending.withAudioEnabled()
         }
 
@@ -941,11 +989,14 @@ class MainActivity : AppCompatActivity() {
                                 imageProxy.height.toFloat()
 
                         runOnUiThread {
-                            guideOverlay.setDetectedBox(
-                                box.left / imageWidth,
-                                box.top / imageHeight,
-                                box.right / imageWidth,
-                                box.bottom / imageHeight
+                            val left = (box.left / imageWidth).coerceIn(0f, 1f)
+                            val top = (box.top / imageHeight).coerceIn(0f, 1f)
+                            val right = (box.right / imageWidth).coerceIn(0f, 1f)
+                            val bottom = (box.bottom / imageHeight).coerceIn(0f, 1f)
+                            guideOverlay.setDetectedBox(left, top, right, bottom)
+                            guideOverlay.updateCompositionHint(
+                                (left + right) / 2f,
+                                (top + bottom) / 2f
                             )
                         }
                     } else {
@@ -963,120 +1014,160 @@ class MainActivity : AppCompatActivity() {
     // COLOR PANEL
 
     private fun showColorPanel() {
-
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(15), dp(10), dp(15), dp(10))
-            setBackgroundColor(Color.rgb(15, 19, 30))
-        }
-
-        val title = text("CART3R COLOR STUDIO", 17f)
-        panel.addView(title)
-
+        val panel = createPanel("CART3R STYLES PAD")
         val presets = listOf(
-            "Tự nhiên",
-            "Sống động",
-            "Film",
-            "Ấm",
-            "Lạnh"
+            "Tự nhiên", "Vivid", "Film", "Cinematic", "ARRI 2049",
+            "Kodak Gold", "Kodak Portra", "Kodak Ektar", "Portra 400",
+            "Leica", "Hasselblad (Oppo)", "Zeiss (Vivo)", "Fuji Chrome",
+            "Fuji Velvia", "OMaster Fairy Tale", "Teal & Orange", "Pastel",
+            "Moody", "Vintage", "B&W", "Warm", "Cool"
         )
 
-        val presetRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val presetGrid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-
-        presets.forEach { preset ->
-
-            val b = button(preset)
-
-            b.setOnClickListener {
-                when (preset) {
-                    "Tự nhiên" -> {
-                        contrastValue = 100
-                        saturationValue = 100
-                        exposureValue = 0
-                    }
-
-                    "Sống động" -> {
-                        contrastValue = 115
-                        saturationValue = 145
-                        exposureValue = 3
-                    }
-
-                    "Film" -> {
-                        contrastValue = 110
-                        saturationValue = 85
-                        exposureValue = -2
-                    }
-
-                    "Ấm" -> {
-                        contrastValue = 105
-                        saturationValue = 115
-                        exposureValue = 3
-                    }
-
-                    "Lạnh" -> {
-                        contrastValue = 110
-                        saturationValue = 105
-                        exposureValue = 0
-                    }
+        presets.chunked(3).forEach { rowNames ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            rowNames.forEach { preset ->
+                val b = button(preset)
+                b.textSize = 10f
+                b.setOnClickListener {
+                    applyStyle(preset)
+                    message("Đã chọn style: $preset")
                 }
-
-                updateColorEffect()
+                row.addView(b, weightParams())
             }
-
-            presetRow.addView(b, weightParams())
+            while (row.childCount < 3) row.addView(View(this), weightParams())
+            presetGrid.addView(row)
         }
+        panel.addView(presetGrid)
 
-        panel.addView(presetRow)
-
-        addColorSlider(
-            panel,
-            "Độ tương phản",
-            50,
-            150,
-            contrastValue
-        ) {
-            contrastValue = it
-            updateColorEffect()
+        addColorSlider(panel, "Tương phản", 50, 170, contrastValue) {
+            contrastValue = it; updateColorEffect()
         }
-
-        addColorSlider(
-            panel,
-            "Độ bão hòa",
-            0,
-            200,
-            saturationValue
-        ) {
-            saturationValue = it
-            updateColorEffect()
+        addColorSlider(panel, "Bão hòa", 0, 200, saturationValue) {
+            saturationValue = it; updateColorEffect()
         }
-
-        addColorSlider(
-            panel,
-            "Phơi sáng",
-            -100,
-            100,
-            exposureValue
-        ) {
-            exposureValue = it
-            updateColorEffect()
+        addColorSlider(panel, "Phơi sáng mô phỏng", -100, 100, exposureValue) {
+            exposureValue = it; updateColorEffect()
         }
+        addColorSlider(panel, "Ấm / lạnh", -100, 100, whiteBalanceWarmth) {
+            whiteBalanceWarmth = it; updateColorEffect()
+        }
+        addPanelClose(panel)
+    }
 
+    private fun applyStyle(name: String) {
+        currentStyle = name
+        val values = when (name) {
+            "Vivid" -> intArrayOf(118, 155, 5, 4)
+            "Film" -> intArrayOf(108, 88, -3, 8)
+            "Cinematic" -> intArrayOf(120, 112, -2, -8)
+            "ARRI 2049" -> intArrayOf(112, 108, 1, -5)
+            "Kodak Gold" -> intArrayOf(112, 128, 4, 22)
+            "Kodak Portra" -> intArrayOf(105, 112, 2, 14)
+            "Kodak Ektar" -> intArrayOf(120, 150, 2, 12)
+            "Portra 400" -> intArrayOf(105, 108, 1, 16)
+            "Leica" -> intArrayOf(120, 120, 1, 2)
+            "Hasselblad (Oppo)" -> intArrayOf(112, 124, 2, 8)
+            "Zeiss (Vivo)" -> intArrayOf(120, 132, 1, -6)
+            "Fuji Chrome" -> intArrayOf(115, 100, -1, -4)
+            "Fuji Velvia" -> intArrayOf(118, 165, 1, -2)
+            "OMaster Fairy Tale" -> intArrayOf(108, 135, 5, 20)
+            "Teal & Orange" -> intArrayOf(125, 130, -1, -12)
+            "Pastel" -> intArrayOf(95, 88, 5, 12)
+            "Moody" -> intArrayOf(125, 85, -7, -12)
+            "Vintage" -> intArrayOf(105, 92, -3, 18)
+            "B&W" -> intArrayOf(115, 0, 0, 0)
+            "Warm" -> intArrayOf(108, 115, 3, 28)
+            "Cool" -> intArrayOf(110, 108, 0, -25)
+            else -> intArrayOf(100, 100, 0, 0)
+        }
+        contrastValue = values[0]
+        saturationValue = values[1]
+        exposureValue = values[2]
+        whiteBalanceWarmth = values[3]
+        updateColorEffect()
+    }
+
+    private fun createPanel(titleText: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setBackgroundColor(Color.rgb(15, 19, 30))
+            addView(text(titleText, 17f))
+        }
+    }
+
+    private fun addPanelClose(panel: LinearLayout) {
         val close = button("ĐÓNG")
-        close.setOnClickListener {
-            root.removeView(panel)
-        }
-
+        close.setOnClickListener { root.removeView(panel) }
         panel.addView(close)
+        root.addView(panel, LinearLayout.LayoutParams(-1, -2))
+    }
 
-        root.addView(
-            panel,
-            LinearLayout.LayoutParams(
-                -1,
-                -2
-            )
-        )
+    private fun selectedVideoQualityLabel(): String = when (selectedVideoQuality) {
+        Quality.UHD -> "4K"
+        Quality.FHD -> "1080p"
+        Quality.HD -> "720p"
+        else -> "SD"
+    }
+
+    private fun showProPanel() {
+        val panel = createPanel("CART3R PRO · AF / AE")
+        panel.addView(text("Chạm trực tiếp lên khung hình để lấy nét và đo sáng tại điểm đó.", 12f, Color.LTGRAY))
+        val exposureState = camera?.cameraInfo?.exposureState
+        val range = exposureState?.exposureCompensationRange
+        if (range != null && !range.isEmpty()) {
+            val current = exposureState.exposureCompensationIndex
+            addColorSlider(panel, "EV · bù sáng", range.lower, range.upper, current) { value ->
+                camera?.cameraControl?.setExposureCompensationIndex(value)
+                statusText.text = "PRO · EV ${value}"
+            }
+        } else {
+            panel.addView(text("Thiết bị không cung cấp điều chỉnh EV qua CameraX.", 12f, Color.LTGRAY))
+        }
+        val lockButton = button(if (focusLocked) "AF / AE: ĐANG KHÓA" else "AF / AE: TỰ ĐỘNG")
+        lockButton.setOnClickListener {
+            focusLocked = !focusLocked
+            lockButton.text = if (focusLocked) "AF / AE: ĐANG KHÓA" else "AF / AE: TỰ ĐỘNG"
+            focusAt(previewView.width / 2f, previewView.height / 2f)
+        }
+        panel.addView(lockButton)
+
+        val refocus = button("LẤY NÉT / ĐO SÁNG LẠI")
+        refocus.setOnClickListener {
+            focusLocked = false
+            focusAt(previewView.width / 2f, previewView.height / 2f)
+        }
+        panel.addView(refocus)
+        panel.addView(text("ISO và tốc độ màn trập thủ công cần điều khiển Camera2 riêng và còn tùy phần cứng; bản này chưa giả lập hai thông số đó.", 11f, Color.LTGRAY))
+        addPanelClose(panel)
+    }
+
+    private fun showVideoPanel() {
+        val panel = createPanel("CART3R VIDEO SETTINGS")
+        panel.addView(text("Độ phân giải quay", 13f))
+        val qualities = listOf("4K" to Quality.UHD, "1080p" to Quality.FHD, "720p" to Quality.HD, "SD" to Quality.SD)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        qualities.forEach { (label, quality) ->
+            val b = button(label)
+            b.setOnClickListener {
+                selectedVideoQuality = quality
+                if (currentMode == "Video" && !isRecording) bindCamera()
+                statusText.text = "VIDEO · ${selectedVideoQualityLabel()} (nếu được hỗ trợ)"
+            }
+            row.addView(b, weightParams())
+        }
+        panel.addView(row)
+        val audio = button(if (audioEnabled) "Âm thanh: BẬT" else "Âm thanh: TẮT")
+        audio.setOnClickListener {
+            audioEnabled = !audioEnabled
+            audio.text = if (audioEnabled) "Âm thanh: BẬT" else "Âm thanh: TẮT"
+        }
+        panel.addView(audio)
+        panel.addView(text("FPS phụ thuộc cấu hình camera/encoder mà máy công bố; ứng dụng chưa ép FPS không được hỗ trợ.", 11f, Color.LTGRAY))
+        addPanelClose(panel)
     }
 
     private fun addColorSlider(
@@ -1135,18 +1226,17 @@ class MainActivity : AppCompatActivity() {
         val brightness = exposureValue * 0.4f
 
         val matrix = android.graphics.ColorMatrix()
-
         matrix.setSaturation(saturation)
 
+        val warm = whiteBalanceWarmth * 0.45f
         val contrastMatrix = android.graphics.ColorMatrix(
             floatArrayOf(
-                contrast, 0f, 0f, 0f, brightness,
+                contrast, 0f, 0f, 0f, brightness + warm,
                 0f, contrast, 0f, 0f, brightness,
-                0f, 0f, contrast, 0f, brightness,
+                0f, 0f, contrast, 0f, brightness - warm,
                 0f, 0f, 0f, 1f, 0f
             )
         )
-
         matrix.postConcat(contrastMatrix)
 
         previewView.setRenderEffect(
@@ -1159,22 +1249,26 @@ class MainActivity : AppCompatActivity() {
     // GALLERY
 
     private fun openGallery() {
-
-        val intent = android.content.Intent(
-            android.content.Intent.ACTION_VIEW
-        )
-
-        intent.type = "image/*"
-
+        // Ưu tiên ứng dụng Thư viện mặc định của Xiaomi/POCO, không ép mở Google Photos.
         try {
-            startActivity(
-                android.content.Intent.createChooser(
-                    intent,
-                    "Mở thư viện ảnh"
-                )
+            val miGallery = packageManager.getLaunchIntentForPackage("com.miui.gallery")
+            if (miGallery != null) {
+                startActivity(miGallery)
+                return
+            }
+
+            val galleryIntent = android.content.Intent.makeMainSelectorActivity(
+                android.content.Intent.ACTION_MAIN,
+                android.content.Intent.CATEGORY_APP_GALLERY
             )
-        } catch (e: Exception) {
-            message("Không tìm thấy ứng dụng thư viện")
+            if (galleryIntent.resolveActivity(packageManager) != null) {
+                startActivity(galleryIntent)
+                return
+            }
+
+            message("Máy không tìm thấy ứng dụng Thư viện hệ thống")
+        } catch (_: Exception) {
+            message("Không thể mở Thư viện hệ thống")
         }
     }
 
@@ -1218,6 +1312,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         private var detectedBox: RectF? = null
+        private var focusX: Float? = null
+        private var focusY: Float? = null
+        private var compositionHint: String = "Đang tìm chủ thể..."
+
+        fun showFocusPoint(x: Float, y: Float) {
+            focusX = x
+            focusY = y
+            invalidate()
+        }
+
+        fun updateCompositionHint(centerX: Float, centerY: Float) {
+            val horizontal = when {
+                centerX < 0.40f -> "LIA TRÁI"
+                centerX > 0.60f -> "LIA PHẢI"
+                else -> "GIỮ NGANG"
+            }
+            val vertical = when {
+                centerY < 0.38f -> "HẠ MÁY"
+                centerY > 0.62f -> "NÂNG MÁY"
+                else -> "GIỮ ĐỘ CAO"
+            }
+            compositionHint = if (horizontal == "GIỮ NGANG" && vertical == "GIỮ ĐỘ CAO")
+                "BỐ CỤC ỔN · GIỮ MÁY"
+            else "$horizontal · $vertical"
+            invalidate()
+        }
 
         fun setDetectedBox(
             left: Float,
@@ -1237,11 +1357,25 @@ class MainActivity : AppCompatActivity() {
 
         fun clearBox() {
             detectedBox = null
+            compositionHint = "Đang tìm chủ thể..."
             invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+
+            val fx = focusX
+            val fy = focusY
+            if (fx != null && fy != null) {
+                val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.YELLOW
+                    style = Paint.Style.STROKE
+                    strokeWidth = dp(2).toFloat()
+                }
+                canvas.drawCircle(fx, fy, dp(24).toFloat(), focusPaint)
+                focusX = null
+                focusY = null
+            }
 
             if (!aiEnabled) return
 
@@ -1262,6 +1396,13 @@ class MainActivity : AppCompatActivity() {
                     (box.top - dp(10)).coerceAtLeast(dp(20).toFloat()),
                     textPaint
                 )
+                val hintBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(190, 0, 0, 0)
+                    style = Paint.Style.FILL
+                }
+                val hintY = height - dp(16).toFloat()
+                canvas.drawRoundRect(RectF(dp(8).toFloat(), hintY - dp(30), width - dp(8).toFloat(), hintY + dp(8)), dp(8).toFloat(), dp(8).toFloat(), hintBackground)
+                canvas.drawText(compositionHint, dp(18).toFloat(), hintY, textPaint)
 
             } else {
 
@@ -1285,8 +1426,8 @@ class MainActivity : AppCompatActivity() {
                 )
 
                 canvas.drawText(
-                    "Đang tìm chủ thể...",
-                    centerX - dp(60),
+                    "Đang tìm chủ thể · lia chậm",
+                    centerX - dp(90),
                     centerY + size + dp(25),
                     textPaint
                 )
