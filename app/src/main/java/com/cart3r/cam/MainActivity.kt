@@ -1,128 +1,89 @@
-
 package com.cart3r.cam
 
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.RenderEffect
-import android.graphics.Shader
+import android.graphics.*
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.ScaleGestureDetector
-import android.view.View
+import android.view.*
 import android.view.WindowInsets
-import android.view.WindowInsetsController
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.SeekBar
-import android.widget.TextView
-import android.widget.Toast
+import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.Camera
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.FocusMeteringAction
-import androidx.camera.core.Preview
+import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.FileOutputOptions
-import androidx.camera.video.Quality
-import androidx.camera.video.QualitySelector
-import androidx.camera.video.Recorder
-import androidx.camera.video.Recording
-import androidx.camera.video.VideoCapture
-import androidx.camera.video.VideoRecordEvent
-import androidx.camera.extensions.ExtensionMode
-import androidx.camera.extensions.ExtensionsManager
+import androidx.camera.video.*
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import java.io.File
-import java.util.concurrent.ExecutorService
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var root: LinearLayout
-    private lateinit var previewFrame: FrameLayout
-    private lateinit var previewView: PreviewView
-    private lateinit var guideOverlay: GuideOverlay
-
-    private lateinit var modeRow: LinearLayout
-    private lateinit var zoomRow: LinearLayout
-    private lateinit var statusText: TextView
+    private lateinit var root: FrameLayout
+    private lateinit var preview: PreviewView
+    private lateinit var info: TextView
+    private lateinit var zoomLabel: TextView
+    private lateinit var status: TextView
     private lateinit var shutter: Button
-    private lateinit var aiButton: Button
-    private lateinit var nightButton: Button
-    private lateinit var zoomSlider: SeekBar
-
-    private lateinit var cameraExecutor: ExecutorService
+    private lateinit var cameraExecutor: java.util.concurrent.ExecutorService
 
     private var provider: ProcessCameraProvider? = null
-    private var extensionsManager: ExtensionsManager? = null
     private var camera: Camera? = null
-
-    private var imageCapture: ImageCapture? = null
+    private var capture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
-    private var imageAnalysis: ImageAnalysis? = null
 
-    private var lensFacing = CameraSelector.LENS_FACING_BACK
-
-    private var currentMode = "Ảnh"
-    private var nightEnabled = false
-    private var aiEnabled = false
-    private var flashEnabled = false
-    private var isRecording = false
-    private var selectedVideoQuality: Quality = Quality.FHD
-    private var audioEnabled = true
-    private var currentStyle = "Tự nhiên"
-    private var focusLocked = false
-    private var wasPinching = false
-
-    private var currentZoom = 1f
+    private var facing = CameraSelector.LENS_FACING_BACK
+    private var zoom = 1f
     private var minZoom = 1f
-    private var maxZoom = 5f
+    private var maxZoom = 1f
+    private var ev = 0
+    private var evMin = 0
+    private var evMax = 0
 
-    private var exposureValue = 0
-    private var saturationValue = 100
-    private var contrastValue = 100
-    private var whiteBalanceWarmth = 0
+    private var videoMode = false
+    private var recordingNow = false
+    private var audioEnabled = true
+    private var flashMode = ImageCapture.FLASH_MODE_OFF
 
-    private val detector by lazy {
-        val options = ObjectDetectorOptions.Builder()
-            .setDetectorMode(
-                ObjectDetectorOptions.STREAM_MODE
-            )
-            .enableMultipleObjects()
-            .build()
+    private var selectedStyle = "Tự nhiên"
+    private var intensity = 100
+    private var recentUri: Uri? = null
 
-        ObjectDetection.getClient(options)
-    }
+    private var panel: LinearLayout? = null
+    private var touchStartY = 0f
+    private var touchStartEv = 0
+    private var longPressLock = false
+
+    private val styles = listOf(
+        "Tự nhiên", "Vivid", "Film", "Cinematic",
+        "ARRI 2049", "Kodak Gold", "Kodak Portra",
+        "Kodak Ektar", "Portra 400", "Leica",
+        "Hasselblad (Oppo)", "Zeiss (Vivo)",
+        "Fuji Chrome", "Fuji Velvia",
+        "OMaster Fairy Tale", "Teal & Orange",
+        "Pastel", "Moody", "Vintage", "B&W",
+        "Warm", "Cool"
+    )
 
     private val permissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { result ->
-
             if (result[Manifest.permission.CAMERA] == true) {
                 startCamera()
             } else {
-                message("Cần quyền camera để sử dụng CART3R CAM")
+                toast("Cần cấp quyền camera.")
             }
         }
 
@@ -131,218 +92,84 @@ class MainActivity : AppCompatActivity() {
 
         cameraExecutor = Executors.newSingleThreadExecutor()
 
-        buildInterface()
-
-        // Chỉ ẩn thanh hệ thống sau khi Activity đã gắn giao diện.
-        window.decorView.post {
-            hideSystemBars()
-        }
-
-        val permissions = mutableListOf(
-            Manifest.permission.CAMERA
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         )
 
-        if (
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.RECORD_AUDIO
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            permissions.add(Manifest.permission.RECORD_AUDIO)
-        }
+        createInterface()
 
-        if (
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.CAMERA
-            ) == PackageManager.PERMISSION_GRANTED
+        if (checkSelfPermission(Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED
         ) {
             startCamera()
         } else {
             permissionLauncher.launch(
-                permissions.toTypedArray()
+                arrayOf(Manifest.permission.CAMERA)
             )
         }
+
+        hideSystemBars()
     }
 
-    private fun hideSystemBars() {
-        // Không để lỗi điều khiển system bars làm ứng dụng văng khi mở.
-        try {
-            val decorView = window.decorView
+    // --------------------------------------------------
+    // GIAO DIỆN
+    // --------------------------------------------------
 
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                val controller = window.insetsController
-
-                if (controller != null) {
-                    controller.hide(
-                        WindowInsets.Type.statusBars() or
-                            WindowInsets.Type.navigationBars()
-                    )
-                    controller.systemBarsBehavior =
-                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                } else {
-                    @Suppress("DEPRECATION")
-                    decorView.systemUiVisibility =
-                        View.SYSTEM_UI_FLAG_FULLSCREEN or
-                            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                decorView.systemUiVisibility =
-                    View.SYSTEM_UI_FLAG_FULLSCREEN or
-                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            }
-        } catch (_: Exception) {
-            // Giữ ứng dụng hoạt động ngay cả khi thiết bị không hỗ trợ ẩn system bars.
-        }
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ::root.isInitialized) {
-            window.decorView.post { hideSystemBars() }
-        }
-    }
-
-    private fun dp(value: Int): Int =
-        (value * resources.displayMetrics.density).toInt()
-
-    private fun text(
-        value: String,
-        size: Float = 14f,
-        color: Int = Color.WHITE
-    ) = TextView(this).apply {
-        text = value
-        textSize = size
-        setTextColor(color)
-        gravity = Gravity.CENTER
-    }
-
-    private fun button(value: String) =
-        Button(this).apply {
-            text = value
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(25, 29, 43))
-        }
-
-    private fun buildInterface() {
-
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(5), dp(10), dp(8))
-            setBackgroundColor(Color.rgb(5, 7, 13))
-        }
-
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        top.addView(
-            text("CART3R CAM", 21f),
-            LinearLayout.LayoutParams(0, dp(48), 1f)
-        )
-
-        statusText = text("Đang khởi tạo camera", 11f, Color.LTGRAY)
-
-        top.addView(
-            statusText,
-            LinearLayout.LayoutParams(0, dp(48), 1f)
-        )
-
-        root.addView(top)
-
-        previewFrame = FrameLayout(this).apply {
+    private fun createInterface() {
+        root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
 
-        previewView = PreviewView(this).apply {
+        preview = PreviewView(this).apply {
             implementationMode =
                 PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
 
-        previewFrame.addView(
-            previewView,
-            FrameLayout.LayoutParams(
-                -1,
-                -1
-            )
-        )
-
-        guideOverlay = GuideOverlay()
-
-        previewFrame.addView(
-            guideOverlay,
+        root.addView(
+            preview,
             FrameLayout.LayoutParams(-1, -1)
         )
 
-        root.addView(
-            previewFrame,
-            LinearLayout.LayoutParams(-1, 0, 1f)
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setBackgroundColor(0x66000000)
+        }
+
+        val title = text("CART3R CAM", 17, true)
+        top.addView(
+            title,
+            LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        // Quick controls
+        info = text("AUTO • 1.0x", 12)
+        top.addView(info)
 
-        val quickRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        top.addView(
+            button("PRO") { showProPanel() }
+        )
+
+        root.addView(
+            top,
+            FrameLayout.LayoutParams(
+                -1, dp(52), Gravity.TOP
+            )
+        )
+
+        val zoomPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
-        val flash = button("⚡")
-        flash.setOnClickListener { toggleFlash() }
+        zoomLabel = text("1.0x", 14, true)
+        zoomLabel.gravity = Gravity.CENTER
+        zoomPanel.addView(zoomLabel)
 
-        nightButton = button("☾ Đêm")
-        nightButton.setOnClickListener {
-            nightEnabled = !nightEnabled
-            bindCamera()
-        }
-
-        aiButton = button("◎ AI Khung")
-        aiButton.setOnClickListener {
-            aiEnabled = !aiEnabled
-            guideOverlay.clearBox()
-            aiButton.text =
-                if (aiEnabled) "AI Khung ON"
-                else "◎ AI Khung"
-
-            bindCamera()
-        }
-
-        val switch = button("Đổi cam")
-        switch.setOnClickListener { switchCamera() }
-
-        quickRow.addView(flash, weightParams())
-        quickRow.addView(nightButton, weightParams())
-        quickRow.addView(aiButton, weightParams())
-        quickRow.addView(switch, weightParams())
-
-        root.addView(quickRow)
-
-        // Zoom controls
-
-        zoomRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-
-        listOf(0.6f, 1f, 2f, 5f).forEach { value ->
-            val b = button("${value}x")
-            b.setOnClickListener {
-                setZoom(value)
-            }
-            zoomRow.addView(b, weightParams())
-        }
-
-        root.addView(zoomRow)
-
-        zoomSlider = SeekBar(this).apply {
-            max = 100
-            progress = 10
+        val zoomSeek = SeekBar(this).apply {
+            max = 1000
             setOnSeekBarChangeListener(
                 object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(
@@ -351,11 +178,11 @@ class MainActivity : AppCompatActivity() {
                         fromUser: Boolean
                     ) {
                         if (fromUser) {
-                            val ratio = minZoom +
-                                (maxZoom - minZoom) *
-                                (progress / 100f)
-
-                            setZoom(ratio)
+                            setZoom(
+                                minZoom +
+                                    (maxZoom - minZoom) *
+                                    progress / 1000f
+                            )
                         }
                     }
 
@@ -370,502 +197,817 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        root.addView(zoomSlider)
+        zoomPanel.addView(
+            zoomSeek,
+            LinearLayout.LayoutParams(dp(190), dp(30))
+        )
 
-        // Camera modes
-
-        modeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val zoomButtons = LinearLayout(this).apply {
             gravity = Gravity.CENTER
         }
 
-        listOf("Đêm", "Chân dung", "Ảnh", "Video", "Pro").forEach { mode ->
-    val b = button(mode)
-
-    b.setOnClickListener {
-        selectMode(mode)
-    }
-
-    modeRow.addView(b, weightParams())
+        listOf("0.6x", "1x", "2x", "5x").forEach {
+            zoomButtons.addView(
+                button(it) {
+                    val value =
+                        it.removeSuffix("x").toFloatOrNull() ?: 1f
+                    setZoom(value.coerceIn(minZoom, maxZoom))
+                }
+            )
         }
-        
-        root.addView(modeRow)
 
-        // Shutter
+        zoomPanel.addView(zoomButtons)
+
+        val zoomParams = FrameLayout.LayoutParams(
+            -1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        )
+        zoomParams.bottomMargin = dp(150)
+        root.addView(zoomPanel, zoomParams)
 
         val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(8), dp(8), dp(15))
+            setBackgroundColor(0xAA000000.toInt())
+        }
+
+        status = text(
+            "Chạm để lấy nét • Kéo dọc để chỉnh EV",
+            11
+        )
+        status.gravity = Gravity.CENTER
+        bottom.addView(
+            status,
+            LinearLayout.LayoutParams(-1, dp(28))
+        )
+
+        val controls = LinearLayout(this).apply {
             gravity = Gravity.CENTER
         }
 
-        val gallery = button("Ảnh đã lưu")
-        gallery.setOnClickListener {
-            openGallery()
-        }
+        controls.addView(
+            button("THƯ VIỆN") { openGallery() }
+        )
 
-        shutter = button("● CHỤP")
-        shutter.textSize = 19f
-        shutter.setBackgroundColor(Color.rgb(20, 100, 220))
-        shutter.setOnClickListener {
-            if (currentMode == "Video") {
-                toggleVideo()
-            } else {
-                takePhoto()
+        controls.addView(
+            button("LẬT") { switchCamera() }
+        )
+
+        shutter = Button(this).apply {
+            text = "●"
+            textSize = 28f
+            setTextColor(Color.WHITE)
+            backgroundTintList =
+                android.content.res.ColorStateList.valueOf(
+                    Color.rgb(220, 45, 55)
+                )
+            setOnClickListener {
+                if (videoMode) toggleVideo()
+                else takePhoto()
             }
         }
 
-        val controls = button("Pro / Video")
-        controls.setOnClickListener {
-            if (currentMode == "Video") showVideoPanel() else showProPanel()
+        controls.addView(
+            shutter,
+            LinearLayout.LayoutParams(dp(75), dp(62)).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        )
+
+        controls.addView(
+            button("ẢNH") {
+                videoMode = false
+                shutter.text = "●"
+                status.text = "Chế độ chụp ảnh"
+            }
+        )
+
+        controls.addView(
+            button("VIDEO") {
+                videoMode = true
+                shutter.text = "REC"
+                status.text = "Chế độ quay video"
+            }
+        )
+
+        bottom.addView(controls)
+
+        val tools = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
         }
 
-        val settings = button("Styles")
-        settings.setOnClickListener { showColorPanel() }
+        tools.addView(button("MÀU") { showStylePanel() })
+        tools.addView(button("PRO") { showProPanel() })
+        tools.addView(button("FLASH") { changeFlash() })
+        tools.addView(button("AI FRAME") { showAiInfo() })
 
-        bottom.addView(gallery, weightParams())
-        bottom.addView(controls, weightParams())
-        bottom.addView(
-            shutter,
-            LinearLayout.LayoutParams(0, dp(58), 1.5f)
+        bottom.addView(tools)
+
+        root.addView(
+            bottom,
+            FrameLayout.LayoutParams(
+                -1, -2, Gravity.BOTTOM
+            )
         )
-        bottom.addView(settings, weightParams())
-
-        root.addView(bottom)
 
         setContentView(root)
 
-        setupPinchZoom()
+        installGestures()
     }
 
-    private fun weightParams() =
-        LinearLayout.LayoutParams(0, dp(45), 1f).apply {
-            setMargins(dp(2), dp(2), dp(2), dp(2))
-        }
+    // --------------------------------------------------
+    // GESTURE
+    // --------------------------------------------------
 
-    // CAMERA
-
-    private fun startCamera() {
-        val future = ProcessCameraProvider.getInstance(this)
-
-        future.addListener({
-
-            try {
-                provider = future.get()
-
-                val p = provider ?: return@addListener
-
-                val extFuture =
-                    ExtensionsManager.getInstanceAsync(
-                        this,
-                        p
-                    )
-
-                extFuture.addListener({
-
-                    try {
-                        extensionsManager = extFuture.get()
-                        bindCamera()
-                    } catch (e: Exception) {
-                        message("Không tải được tiện ích camera")
-                        bindCamera()
-                    }
-
-                }, ContextCompat.getMainExecutor(this))
-
-            } catch (e: Exception) {
-                message("Không thể khởi động camera")
-            }
-
-        }, ContextCompat.getMainExecutor(this))
-    }
-
-    private fun baseSelector(): CameraSelector {
-        return CameraSelector.Builder()
-            .requireLensFacing(lensFacing)
-            .build()
-    }
-
-    private fun bindCamera() {
-
-        val p = provider ?: return
-
-        try {
-            p.unbindAll()
-
-            val base = baseSelector()
-            var selector = base
-
-            var nightAvailable = false
-
-            val ext = extensionsManager
-
-            if (
-                nightEnabled &&
-                ext != null &&
-                ext.isExtensionAvailable(
-                    base,
-                    ExtensionMode.NIGHT
-                )
-            ) {
-                selector =
-                    ext.getExtensionEnabledCameraSelector(
-                        base,
-                        ExtensionMode.NIGHT
-                    )
-
-                nightAvailable = true
-            }
-
-            val preview = Preview.Builder()
-                .build()
-                .also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-
-            imageCapture = ImageCapture.Builder()
-                .setCaptureMode(
-                    ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                )
-                .setFlashMode(
-                    if (flashEnabled)
-                        ImageCapture.FLASH_MODE_ON
-                    else
-                        ImageCapture.FLASH_MODE_OFF
-                )
-                .build()
-
-            val useCases = mutableListOf(
-                preview,
-                imageCapture!!
-            )
-
-            // Video and AI analysis are disabled in extension mode.
-            if (!nightAvailable) {
-
-                val recorder = Recorder.Builder()
-                    .setQualitySelector(
-                        QualitySelector.from(
-                            selectedVideoQuality,
-                            androidx.camera.video.FallbackStrategy
-                                .lowerQualityOrHigherThan(
-                                    Quality.SD
-                                )
-                        )
-                    )
-                    .build()
-
-                videoCapture = VideoCapture.withOutput(recorder)
-
-                if (currentMode == "Video") {
-                    useCases.add(videoCapture!!)
-                }
-
-                if (aiEnabled) {
-                    val analysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(
-                            ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
-                        )
-                        .build()
-
-                    analysis.setAnalyzer(
-                        cameraExecutor,
-                        FrameAnalyzer()
-                    )
-
-                    imageAnalysis = analysis
-                    useCases.add(analysis)
-                }
-            } else {
-                videoCapture = null
-                imageAnalysis = null
-                guideOverlay.clearBox()
-            }
-
-            camera = p.bindToLifecycle(
-                this,
-                selector,
-                *useCases.toTypedArray()
-            )
-
-            val zoomState =
-                camera?.cameraInfo?.zoomState?.value
-
-            minZoom = zoomState?.minZoomRatio ?: 1f
-            maxZoom = zoomState?.maxZoomRatio ?: 5f
-
-            currentZoom = 1f
-            setZoom(1f)
-
-            statusText.text = when {
-                nightAvailable -> "CHỤP ĐÊM"
-                nightEnabled -> "Đêm mô phỏng - chất lượng cao"
-                else -> "CAMERA SẴN SÀNG"
-            }
-
-            nightButton.text =
-                if (nightEnabled) "☾ Đêm ON"
-                else "☾ Đêm"
-
-            updateZoomButtons()
-
-        } catch (e: Exception) {
-            message("Lỗi kết nối camera: ${e.message}")
-        }
-    }
-
-    private fun switchCamera() {
-
-        if (isRecording) {
-            message("Hãy dừng quay trước khi đổi camera")
-            return
-        }
-
-        lensFacing =
-            if (lensFacing == CameraSelector.LENS_FACING_BACK)
-                CameraSelector.LENS_FACING_FRONT
-            else
-                CameraSelector.LENS_FACING_BACK
-
-        flashEnabled = false
-        bindCamera()
-    }
-
-    // ZOOM
-
-    private fun setZoom(value: Float) {
-
-        val c = camera ?: return
-
-        val actual = value.coerceIn(minZoom, maxZoom)
-
-        currentZoom = actual
-
-        c.cameraControl.setZoomRatio(actual)
-
-        zoomSlider.progress =
-            (((actual - minZoom) /
-                (maxZoom - minZoom).coerceAtLeast(0.01f)) * 100)
-                .toInt()
-
-        updateZoomButtons()
-    }
-
-    private fun updateZoomButtons() {
-
-        for (i in 0 until zoomRow.childCount) {
-
-            val b = zoomRow.getChildAt(i) as Button
-
-            val value = b.text.toString()
-                .removeSuffix("x")
-                .toFloatOrNull() ?: 1f
-
-            b.setBackgroundColor(
-                if (abs(currentZoom - value) < 0.15f)
-                    Color.rgb(15, 105, 220)
-                else
-                    Color.rgb(25, 29, 43)
-            )
-        }
-    }
-
-    private fun setupPinchZoom() {
-
-        val detector = ScaleGestureDetector(
+    private fun installGestures() {
+        val scaleDetector = ScaleGestureDetector(
             this,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-
                 override fun onScale(
                     detector: ScaleGestureDetector
                 ): Boolean {
-                    setZoom(currentZoom * detector.scaleFactor)
+                    setZoom(zoom * detector.scaleFactor)
                     return true
                 }
             }
         )
 
-        previewView.setOnTouchListener { _, event ->
-            detector.onTouchEvent(event)
-            if (detector.isInProgress || event.pointerCount > 1) {
-                wasPinching = true
-            }
-            if (event.action == MotionEvent.ACTION_UP) {
-                if (!wasPinching && event.pointerCount == 1) {
-                    focusAt(event.x, event.y)
+        preview.setOnTouchListener { _, event ->
+            scaleDetector.onTouchEvent(event)
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchStartY = event.y
+                    touchStartEv = ev
+                    longPressLock = false
+                    preview.postDelayed({
+                        if (eventStillPressed) {
+                            longPressLock = true
+                            focusAt(
+                                preview.width / 2f,
+                                preview.height / 2f,
+                                true
+                            )
+                        }
+                    }, 1000)
+                    true
                 }
-                wasPinching = false
-            } else if (event.action == MotionEvent.ACTION_CANCEL) {
-                wasPinching = false
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (
+                        event.pointerCount == 1 &&
+                        !longPressLock &&
+                        abs(event.y - touchStartY) > dp(15)
+                    ) {
+                        val range =
+                            (evMax - evMin).coerceAtLeast(1)
+
+                        val delta = (
+                            (touchStartY - event.y) /
+                                dp(180f) * range
+                            ).toInt()
+
+                        setExposure(
+                            (touchStartEv + delta)
+                                .coerceIn(evMin, evMax)
+                        )
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_POINTER_DOWN -> true
+
+                MotionEvent.ACTION_UP -> {
+                    if (!longPressLock &&
+                        event.pointerCount == 1
+                    ) {
+                        focusAt(event.x, event.y, false)
+                    }
+                    eventStillPressed = false
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    eventStillPressed = false
+                    true
+                }
+
+                else -> true
             }
-            true
         }
     }
 
-    private fun focusAt(x: Float, y: Float) {
-        val activeCamera = camera ?: return
-        val point = previewView.meteringPointFactory.createPoint(x, y)
-        val actionBuilder = FocusMeteringAction.Builder(
-            point,
-            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-        )
-        if (focusLocked) actionBuilder.disableAutoCancel()
-        else actionBuilder.setAutoCancelDuration(4, TimeUnit.SECONDS)
-        val action = actionBuilder.build()
+    private var eventStillPressed = false
 
-        activeCamera.cameraControl.startFocusAndMetering(action)
-            .addListener({
-                runOnUiThread {
-                    guideOverlay.showFocusPoint(x, y)
-                    statusText.text = "ĐÃ LẤY NÉT / ĐO SÁNG"
-                }
-            }, ContextCompat.getMainExecutor(this))
+    // --------------------------------------------------
+    // CAMERA
+    // --------------------------------------------------
+
+    private fun startCamera() {
+        val future = ProcessCameraProvider.getInstance(this)
+
+        future.addListener({
+            try {
+                provider = future.get()
+                bindCamera()
+            } catch (e: Exception) {
+                toast("Không mở được camera: ${e.message}")
+            }
+        }, ContextCompat.getMainExecutor(this))
     }
 
-    // FLASH
+    private fun bindCamera() {
+        val cameraProvider = provider ?: return
 
-    private fun toggleFlash() {
+        val selector = CameraSelector.Builder()
+            .requireLensFacing(facing)
+            .build()
 
-        val c = camera ?: return
+        val previewUseCase = Preview.Builder()
+            .build()
+            .also {
+                it.setSurfaceProvider(preview.surfaceProvider)
+            }
 
-        if (!c.cameraInfo.hasFlashUnit()) {
-            message("Camera không có flash")
+        capture = ImageCapture.Builder()
+            .setCaptureMode(
+                ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            )
+            .setFlashMode(flashMode)
+            .build()
+
+        val recorder = Recorder.Builder()
+            .setQualitySelector(
+                QualitySelector.from(
+                    Quality.FHD,
+                    FallbackStrategy.lowerQualityOrHigherThan(
+                        Quality.SD
+                    )
+                )
+            )
+            .build()
+
+        videoCapture = VideoCapture.withOutput(recorder)
+
+        try {
+            cameraProvider.unbindAll()
+
+            camera = cameraProvider.bindToLifecycle(
+                this,
+                selector,
+                previewUseCase,
+                capture,
+                videoCapture
+            )
+
+            camera?.cameraInfo?.zoomState?.observe(this) {
+                if (it != null) {
+                    minZoom = it.minZoomRatio
+                    maxZoom = it.maxZoomRatio
+                    zoom = it.zoomRatio
+                    updateZoom()
+                }
+            }
+
+            camera?.cameraInfo?.exposureState?.let {
+                evMin = it.exposureCompensationRange.lower
+                evMax = it.exposureCompensationRange.upper
+                ev = it.exposureCompensationIndex
+                updateInfo()
+            }
+
+            applyPreviewStyle()
+
+        } catch (e: Exception) {
+            toast("Lỗi cấu hình camera: ${e.message}")
+        }
+    }
+
+    private fun switchCamera() {
+        if (recordingNow) {
+            toast("Dừng quay trước khi đổi camera.")
             return
         }
 
-        flashEnabled = !flashEnabled
+        facing =
+            if (facing == CameraSelector.LENS_FACING_BACK)
+                CameraSelector.LENS_FACING_FRONT
+            else CameraSelector.LENS_FACING_BACK
 
-        imageCapture?.flashMode =
-            if (flashEnabled)
-                ImageCapture.FLASH_MODE_ON
-            else
-                ImageCapture.FLASH_MODE_OFF
-
-        message(
-            if (flashEnabled) "Flash bật"
-            else "Flash tắt"
-        )
-    }
-
-    // MODES
-
-    private fun selectMode(mode: String) {
-
-        if (isRecording) {
-            message("Hãy dừng quay trước")
-            return
-        }
-
-        currentMode = mode
-
-        when (mode) {
-            "Đêm" -> nightEnabled = true
-            else -> nightEnabled = false
-        }
-
-        shutter.text =
-            if (mode == "Video") "● QUAY"
-            else "● CHỤP"
-
-        statusText.text = when (mode) {
-            "Pro" -> "PRO · CHẠM ĐỂ LẤY NÉT / ĐO SÁNG"
-            "Video" -> "VIDEO · ${selectedVideoQualityLabel()}"
-            else -> "CAMERA SẴN SÀNG"
-        }
         bindCamera()
     }
 
-    // PHOTO
+    private fun setZoom(value: Float) {
+        zoom = value.coerceIn(minZoom, maxZoom)
+        camera?.cameraControl?.setZoomRatio(zoom)
+        updateZoom()
+    }
+
+    private fun updateZoom() {
+        zoomLabel.text = String.format(
+            Locale.US, "%.1fx", zoom
+        )
+        updateInfo()
+    }
+
+    private fun setExposure(value: Int) {
+        val state =
+            camera?.cameraInfo?.exposureState ?: return
+
+        ev = value.coerceIn(
+            state.exposureCompensationRange.lower,
+            state.exposureCompensationRange.upper
+        )
+
+        camera?.cameraControl?.setExposureCompensationIndex(ev)
+        updateInfo()
+    }
+
+    private fun updateInfo() {
+        val step =
+            camera?.cameraInfo?.exposureState
+                ?.exposureCompensationStep?.toFloat() ?: 0f
+
+        info.text = String.format(
+            Locale.US,
+            "EV %+.1f • %.1fx",
+            ev * step,
+            zoom
+        )
+    }
+
+    private fun focusAt(
+        x: Float,
+        y: Float,
+        lock: Boolean
+    ) {
+        val cam = camera ?: return
+
+        val point =
+            preview.meteringPointFactory.createPoint(x, y)
+
+        val action = FocusMeteringAction.Builder(point)
+            .setAutoCancelDuration(
+                if (lock) 10 else 5,
+                TimeUnit.MINUTES.takeIf { lock }
+                    ?: TimeUnit.SECONDS
+            )
+            .build()
+
+        cam.cameraControl.startFocusAndMetering(action)
+
+        status.text =
+            if (lock) "Đã khóa AE/AF"
+            else "Đang lấy nét và đo sáng"
+    }
+
+    private fun changeFlash() {
+        flashMode = when (flashMode) {
+            ImageCapture.FLASH_MODE_OFF ->
+                ImageCapture.FLASH_MODE_AUTO
+
+            ImageCapture.FLASH_MODE_AUTO ->
+                ImageCapture.FLASH_MODE_ON
+
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
+
+        capture?.flashMode = flashMode
+
+        toast(
+            when (flashMode) {
+                ImageCapture.FLASH_MODE_AUTO -> "Flash AUTO"
+                ImageCapture.FLASH_MODE_ON -> "Flash ON"
+                else -> "Flash OFF"
+            }
+        )
+    }
+
+    // --------------------------------------------------
+    // CHỤP ẢNH
+    // --------------------------------------------------
 
     private fun takePhoto() {
+        val imageCapture = capture ?: return
 
-        val capture = imageCapture ?: run {
-            message("Camera chưa sẵn sàng")
-            return
-        }
-
-        shutter.isEnabled = false
-
-        val values = ContentValues().apply {
-            put(
-                MediaStore.MediaColumns.DISPLAY_NAME,
-                "CART3R_${System.currentTimeMillis()}.jpg"
-            )
-            put(
-                MediaStore.MediaColumns.MIME_TYPE,
-                "image/jpeg"
-            )
-            put(
-                MediaStore.Images.Media.RELATIVE_PATH,
-                Environment.DIRECTORY_PICTURES + "/CART3R CAM"
-            )
-        }
+        val file = File(
+            cacheDir,
+            "cart3r_${System.currentTimeMillis()}.jpg"
+        )
 
         val options =
-            ImageCapture.OutputFileOptions.Builder(
-                contentResolver,
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                values
-            ).build()
+            ImageCapture.OutputFileOptions.Builder(file).build()
 
-        capture.takePicture(
+        imageCapture.takePicture(
             options,
-            ContextCompat.getMainExecutor(this),
+            cameraExecutor,
             object : ImageCapture.OnImageSavedCallback {
 
                 override fun onImageSaved(
-                    result: ImageCapture.OutputFileResults
+                    output: ImageCapture.OutputFileResults
                 ) {
-                    shutter.isEnabled = true
-                    message("Đã lưu ảnh CART3R CAM")
+                    val uri = saveProcessedPhoto(file)
+
+                    runOnUiThread {
+                        if (uri != null) {
+                            recentUri = uri
+                            status.text = "Ảnh đã lưu"
+                            toast("Đã lưu ảnh CART3R CAM")
+                        } else {
+                            toast("Không lưu được ảnh.")
+                        }
+                    }
+
+                    file.delete()
                 }
 
                 override fun onError(
                     exception: ImageCaptureException
                 ) {
-                    shutter.isEnabled = true
-                    message("Chụp ảnh lỗi: ${exception.message}")
+                    file.delete()
+                    runOnUiThread {
+                        toast("Lỗi chụp: ${exception.message}")
+                    }
                 }
             }
         )
     }
 
+    private fun saveProcessedPhoto(file: File): Uri? {
+        return try {
+            val bitmap =
+                BitmapFactory.decodeFile(file.absolutePath)
+                    ?: return saveOriginal(file)
+
+            val output = processBitmap(bitmap)
+
+            val values = ContentValues().apply {
+                put(
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                    "CART3R_${timestamp()}.jpg"
+                )
+                put(
+                    MediaStore.Images.Media.MIME_TYPE,
+                    "image/jpeg"
+                )
+
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        "Pictures/CART3R CAM"
+                    )
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+
+            val uri = contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values
+            ) ?: return null
+
+            contentResolver.openOutputStream(uri)?.use {
+                output.compress(
+                    Bitmap.CompressFormat.JPEG,
+                    95,
+                    it
+                )
+            }
+
+            if (Build.VERSION.SDK_INT >= 29) {
+                val done = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                contentResolver.update(uri, done, null, null)
+            }
+
+            if (output !== bitmap) output.recycle()
+            bitmap.recycle()
+
+            uri
+
+        } catch (e: OutOfMemoryError) {
+            saveOriginal(file)
+        } catch (e: Exception) {
+            saveOriginal(file)
+        }
+    }
+
+    private fun saveOriginal(file: File): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                    "CART3R_${timestamp()}.jpg"
+                )
+                put(
+                    MediaStore.Images.Media.MIME_TYPE,
+                    "image/jpeg"
+                )
+
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        "Pictures/CART3R CAM"
+                    )
+                }
+            }
+
+            val uri = contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values
+            ) ?: return null
+
+            contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { it.copyTo(out) }
+            }
+
+            uri
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // --------------------------------------------------
+    // XỬ LÝ MÀU ẢNH
+    // --------------------------------------------------
+
+    private fun processBitmap(source: Bitmap): Bitmap {
+        if (selectedStyle == "Tự nhiên" && intensity == 100) {
+            return source
+        }
+
+        val output = Bitmap.createBitmap(
+            source.width,
+            source.height,
+            Bitmap.Config.ARGB_8888
+        )
+
+        val paint = Paint(
+            Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+        )
+
+        paint.colorFilter = ColorMatrixColorFilter(
+            createColorMatrix(
+                selectedStyle,
+                intensity / 100f
+            )
+        )
+
+        Canvas(output).drawBitmap(
+            source,
+            0f,
+            0f,
+            paint
+        )
+
+        return output
+    }
+
+    private fun createColorMatrix(
+        style: String,
+        amount: Float
+    ): ColorMatrix {
+
+        val saturation = when (style) {
+            "Vivid", "Fuji Velvia", "Kodak Ektar" -> 1.35f
+            "Film", "Kodak Gold", "Kodak Portra" -> 1.12f
+            "Cinematic", "ARRI 2049" -> 1.18f
+            "Leica", "Hasselblad (Oppo)", "Zeiss (Vivo)" -> 1.16f
+            "Pastel", "OMaster Fairy Tale" -> 0.88f
+            "Moody", "Vintage" -> 0.82f
+            "B&W" -> 0f
+            else -> 1f
+        }
+
+        val warmth = when (style) {
+            "Kodak Gold", "Warm", "Vintage" -> 10f
+            "Cool", "Zeiss (Vivo)" -> -8f
+            "ARRI 2049", "Cinematic" -> 3f
+            else -> 0f
+        } * amount
+
+        val contrast = when (style) {
+            "Vivid", "Fuji Velvia", "Cinematic",
+            "ARRI 2049", "Leica" -> 1.12f
+
+            "Pastel", "OMaster Fairy Tale" -> 0.94f
+            "Moody", "Vintage" -> 1.08f
+            else -> 1f
+        }
+
+        val s = 1f + (saturation - 1f) * amount
+        val c = 1f + (contrast - 1f) * amount
+        val offset = 128f * (1f - c)
+
+        val matrix = ColorMatrix(
+            floatArrayOf(
+                c, 0f, 0f, 0f, offset + warmth,
+                0f, c, 0f, 0f, offset,
+                0f, 0f, c, 0f, offset - warmth,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+
+        matrix.postConcat(
+            ColorMatrix().apply {
+                setSaturation(s)
+            }
+        )
+
+        return matrix
+    }
+
+    private fun applyPreviewStyle() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            preview.setRenderEffect(
+                android.graphics.RenderEffect.createColorFilterEffect(
+                    ColorMatrixColorFilter(
+                        createColorMatrix(
+                            selectedStyle,
+                            intensity / 100f
+                        )
+                    )
+                )
+            )
+        }
+    }
+
+    // --------------------------------------------------
+    // BẢNG MÀU
+    // --------------------------------------------------
+
+    private fun showStylePanel() {
+        showPanel("CART3R COLOR LOOKS")
+
+        val scroll = HorizontalScrollView(this)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        styles.forEach { style ->
+            row.addView(
+                button(style) {
+                    selectedStyle = style
+                    applyPreviewStyle()
+                    status.text = "Look: $style"
+                    showStylePanel()
+                }
+            )
+        }
+
+        scroll.addView(row)
+        panel?.addView(scroll)
+
+        panel?.addView(
+            text("Cường độ màu: $intensity%", 12)
+        )
+
+        val seek = SeekBar(this).apply {
+            max = 200
+            progress = intensity
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(
+                        bar: SeekBar?,
+                        value: Int,
+                        fromUser: Boolean
+                    ) {
+                        intensity = value
+                        applyPreviewStyle()
+                    }
+
+                    override fun onStartTrackingTouch(
+                        bar: SeekBar?
+                    ) {}
+
+                    override fun onStopTrackingTouch(
+                        bar: SeekBar?
+                    ) {}
+                }
+            )
+        }
+
+        panel?.addView(seek)
+
+        panel?.addView(
+            text(
+                "Look mô phỏng. Ảnh lưu được áp màu; preview màu trực tiếp cần Android 12 trở lên.",
+                11
+            )
+        )
+    }
+
+    // --------------------------------------------------
+    // PRO PANEL
+    // --------------------------------------------------
+
+    private fun showProPanel() {
+        showPanel("PRO CAMERA")
+
+        panel?.addView(
+            text("Exposure compensation (EV)", 13)
+        )
+
+        val seek = SeekBar(this).apply {
+            max = (evMax - evMin).coerceAtLeast(1)
+            progress = ev - evMin
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(
+                        bar: SeekBar?,
+                        value: Int,
+                        fromUser: Boolean
+                    ) {
+                        if (fromUser) setExposure(evMin + value)
+                    }
+
+                    override fun onStartTrackingTouch(
+                        bar: SeekBar?
+                    ) {}
+
+                    override fun onStopTrackingTouch(
+                        bar: SeekBar?
+                    ) {}
+                }
+            )
+        }
+
+        panel?.addView(seek)
+
+        panel?.addView(
+            button("LẤY NÉT TẠI TÂM") {
+                focusAt(
+                    preview.width / 2f,
+                    preview.height / 2f,
+                    false
+                )
+            }
+        )
+
+        panel?.addView(
+            button("KHÓA AE/AF TẠI TÂM") {
+                focusAt(
+                    preview.width / 2f,
+                    preview.height / 2f,
+                    true
+                )
+            }
+        )
+
+        panel?.addView(
+            button(
+                "ÂM THANH VIDEO: ${if (audioEnabled) "BẬT" else "TẮT"}"
+            ) {
+                audioEnabled = !audioEnabled
+                showProPanel()
+            }
+        )
+
+        panel?.addView(
+            text(
+                "ISO, shutter, MF và WB thủ công chưa được bật trong bản này.",
+                11
+            )
+        )
+    }
+
+    // --------------------------------------------------
     // VIDEO
+    // --------------------------------------------------
 
     private fun toggleVideo() {
-
-        if (isRecording) {
+        if (recordingNow) {
             recording?.stop()
+            recording = null
+            recordingNow = false
+            status.text = "Đang hoàn tất video..."
             return
         }
 
-        val capture = videoCapture ?: run {
-            message("Không thể khởi động quay video ở chế độ hiện tại")
-            return
-        }
-
-        val directory = getExternalFilesDir(
-            Environment.DIRECTORY_MOVIES
-        ) ?: filesDir
+        val video = videoCapture ?: return
 
         val file = File(
-            directory,
-            "CART3R_${System.currentTimeMillis()}.mp4"
+            getExternalFilesDir(Environment.DIRECTORY_MOVIES),
+            "CART3R_${timestamp()}.mp4"
         )
 
-        val output = FileOutputOptions.Builder(file).build()
+        val options =
+            FileOutputOptions.Builder(file).build()
 
-        var pending = capture.output.prepareRecording(
+        var pending = video.output.prepareRecording(
             this,
-            output
+            options
         )
 
-        val audioGranted =
+        if (
+            audioEnabled &&
             ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-
-        if (audioGranted && audioEnabled) {
+        ) {
             pending = pending.withAudioEnabled()
         }
 
@@ -874,36 +1016,40 @@ class MainActivity : AppCompatActivity() {
         ) { event ->
 
             when (event) {
-
                 is VideoRecordEvent.Start -> {
-                    isRecording = true
-                    shutter.text = "■ DỪNG"
-                    statusText.text = "ĐANG QUAY VIDEO"
+                    recordingNow = true
+                    status.text = "● ĐANG QUAY"
                 }
 
                 is VideoRecordEvent.Finalize -> {
-
-                    isRecording = false
-                    recording = null
-
-                    shutter.text = "● QUAY"
+                    recordingNow = false
 
                     if (!event.hasError()) {
-                        saveVideoToGallery(file)
-                        message("Đã quay xong video")
+                        val uri = saveVideo(file)
+
+                        runOnUiThread {
+                            if (uri != null) {
+                                toast("Đã lưu video.")
+                            } else {
+                                toast("Không lưu được video.")
+                            }
+                            status.text = "Đã hoàn tất video"
+                        }
                     } else {
-                        message("Lỗi quay video: ${event.error}")
+                        file.delete()
+                        runOnUiThread {
+                            toast("Lỗi quay video: ${event.error}")
+                        }
                     }
 
-                    statusText.text = "CAMERA SẴN SÀNG"
+                    recording = null
                 }
             }
         }
     }
 
-    private fun saveVideoToGallery(file: File) {
-
-        try {
+    private fun saveVideo(file: File): Uri? {
+        return try {
             val values = ContentValues().apply {
                 put(
                     MediaStore.Video.Media.DISPLAY_NAME,
@@ -913,525 +1059,200 @@ class MainActivity : AppCompatActivity() {
                     MediaStore.Video.Media.MIME_TYPE,
                     "video/mp4"
                 )
-                put(
-                    MediaStore.Video.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_MOVIES + "/CART3R CAM"
-                )
+
+                if (Build.VERSION.SDK_INT >= 29) {
+                    put(
+                        MediaStore.Video.Media.RELATIVE_PATH,
+                        "Movies/CART3R CAM"
+                    )
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
             }
 
             val uri = contentResolver.insert(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 values
-            ) ?: return
+            ) ?: return null
 
-            contentResolver.openOutputStream(uri)?.use { output ->
-                file.inputStream().use { input ->
-                    input.copyTo(output)
+            contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { it.copyTo(out) }
+            }
+
+            if (Build.VERSION.SDK_INT >= 29) {
+                val done = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
                 }
+                contentResolver.update(uri, done, null, null)
             }
 
             file.delete()
+            uri
 
-        } catch (e: Exception) {
-            message("Không thể lưu video vào thư viện")
+        } catch (_: Exception) {
+            null
         }
     }
 
-    // AI FRAMING
+    // --------------------------------------------------
+    // PANEL / GALLERY / UTILS
+    // --------------------------------------------------
 
-    private inner class FrameAnalyzer :
-        ImageAnalysis.Analyzer {
-
-        override fun analyze(
-            imageProxy: androidx.camera.core.ImageProxy
-        ) {
-
-            if (!aiEnabled) {
-                imageProxy.close()
-                return
-            }
-
-            val mediaImage = imageProxy.image
-
-            if (mediaImage == null) {
-                imageProxy.close()
-                return
-            }
-
-            val input = InputImage.fromMediaImage(
-                mediaImage,
-                imageProxy.imageInfo.rotationDegrees
-            )
-
-            detector.process(input)
-                .addOnSuccessListener { objects ->
-
-                    val largest = objects.maxByOrNull {
-                        it.boundingBox.width() *
-                            it.boundingBox.height()
-                    }
-
-                    if (largest != null && aiEnabled) {
-                        val box = largest.boundingBox
-
-                        val imageWidth =
-                            if (imageProxy.imageInfo.rotationDegrees == 90 ||
-                                imageProxy.imageInfo.rotationDegrees == 270)
-                                imageProxy.height.toFloat()
-                            else
-                                imageProxy.width.toFloat()
-
-                        val imageHeight =
-                            if (imageProxy.imageInfo.rotationDegrees == 90 ||
-                                imageProxy.imageInfo.rotationDegrees == 270)
-                                imageProxy.width.toFloat()
-                            else
-                                imageProxy.height.toFloat()
-
-                        runOnUiThread {
-                            val left = (box.left / imageWidth).coerceIn(0f, 1f)
-                            val top = (box.top / imageHeight).coerceIn(0f, 1f)
-                            val right = (box.right / imageWidth).coerceIn(0f, 1f)
-                            val bottom = (box.bottom / imageHeight).coerceIn(0f, 1f)
-                            guideOverlay.setDetectedBox(left, top, right, bottom)
-                            guideOverlay.updateCompositionHint(
-                                (left + right) / 2f,
-                                (top + bottom) / 2f
-                            )
-                        }
-                    } else {
-                        runOnUiThread {
-                            guideOverlay.clearBox()
-                        }
-                    }
-                }
-                .addOnCompleteListener {
-                    imageProxy.close()
-                }
-        }
-    }
-
-    // COLOR PANEL
-
-    private fun showColorPanel() {
-        val panel = createPanel("CART3R STYLES PAD")
-        val presets = listOf(
-            "Tự nhiên", "Vivid", "Film", "Cinematic", "ARRI 2049",
-            "Kodak Gold", "Kodak Portra", "Kodak Ektar", "Portra 400",
-            "Leica", "Hasselblad (Oppo)", "Zeiss (Vivo)", "Fuji Chrome",
-            "Fuji Velvia", "OMaster Fairy Tale", "Teal & Orange", "Pastel",
-            "Moody", "Vintage", "B&W", "Warm", "Cool"
+    private fun showAiInfo() {
+        toast(
+            "AI framing thời gian thực chưa được tích hợp trong bản này."
         )
+    }
 
-        val presetGrid = LinearLayout(this).apply {
+    private fun showPanel(title: String) {
+        panel?.let { root.removeView(it) }
+
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-        }
-        presets.chunked(3).forEach { rowNames ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            rowNames.forEach { preset ->
-                val b = button(preset)
-                b.textSize = 10f
-                b.setOnClickListener {
-                    applyStyle(preset)
-                    message("Đã chọn style: $preset")
-                }
-                row.addView(b, weightParams())
-            }
-            while (row.childCount < 3) row.addView(View(this), weightParams())
-            presetGrid.addView(row)
-        }
-        panel.addView(presetGrid)
-
-        addColorSlider(panel, "Tương phản", 50, 170, contrastValue) {
-            contrastValue = it; updateColorEffect()
-        }
-        addColorSlider(panel, "Bão hòa", 0, 200, saturationValue) {
-            saturationValue = it; updateColorEffect()
-        }
-        addColorSlider(panel, "Phơi sáng mô phỏng", -100, 100, exposureValue) {
-            exposureValue = it; updateColorEffect()
-        }
-        addColorSlider(panel, "Ấm / lạnh", -100, 100, whiteBalanceWarmth) {
-            whiteBalanceWarmth = it; updateColorEffect()
-        }
-        addPanelClose(panel)
-    }
-
-    private fun applyStyle(name: String) {
-        currentStyle = name
-        val values = when (name) {
-            "Vivid" -> intArrayOf(118, 155, 5, 4)
-            "Film" -> intArrayOf(108, 88, -3, 8)
-            "Cinematic" -> intArrayOf(120, 112, -2, -8)
-            "ARRI 2049" -> intArrayOf(112, 108, 1, -5)
-            "Kodak Gold" -> intArrayOf(112, 128, 4, 22)
-            "Kodak Portra" -> intArrayOf(105, 112, 2, 14)
-            "Kodak Ektar" -> intArrayOf(120, 150, 2, 12)
-            "Portra 400" -> intArrayOf(105, 108, 1, 16)
-            "Leica" -> intArrayOf(120, 120, 1, 2)
-            "Hasselblad (Oppo)" -> intArrayOf(112, 124, 2, 8)
-            "Zeiss (Vivo)" -> intArrayOf(120, 132, 1, -6)
-            "Fuji Chrome" -> intArrayOf(115, 100, -1, -4)
-            "Fuji Velvia" -> intArrayOf(118, 165, 1, -2)
-            "OMaster Fairy Tale" -> intArrayOf(108, 135, 5, 20)
-            "Teal & Orange" -> intArrayOf(125, 130, -1, -12)
-            "Pastel" -> intArrayOf(95, 88, 5, 12)
-            "Moody" -> intArrayOf(125, 85, -7, -12)
-            "Vintage" -> intArrayOf(105, 92, -3, 18)
-            "B&W" -> intArrayOf(115, 0, 0, 0)
-            "Warm" -> intArrayOf(108, 115, 3, 28)
-            "Cool" -> intArrayOf(110, 108, 0, -25)
-            else -> intArrayOf(100, 100, 0, 0)
-        }
-        contrastValue = values[0]
-        saturationValue = values[1]
-        exposureValue = values[2]
-        whiteBalanceWarmth = values[3]
-        updateColorEffect()
-    }
-
-    private fun createPanel(titleText: String): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setBackgroundColor(Color.rgb(15, 19, 30))
-            addView(text(titleText, 17f))
-        }
-    }
-
-    private fun addPanelClose(panel: LinearLayout) {
-        val close = button("ĐÓNG")
-        close.setOnClickListener { root.removeView(panel) }
-        panel.addView(close)
-        root.addView(panel, LinearLayout.LayoutParams(-1, -2))
-    }
-
-    private fun selectedVideoQualityLabel(): String = when (selectedVideoQuality) {
-        Quality.UHD -> "4K"
-        Quality.FHD -> "1080p"
-        Quality.HD -> "720p"
-        else -> "SD"
-    }
-
-    private fun showProPanel() {
-        val panel = createPanel("CART3R PRO · AF / AE")
-        panel.addView(text("Chạm trực tiếp lên khung hình để lấy nét và đo sáng tại điểm đó.", 12f, Color.LTGRAY))
-        val exposureState = camera?.cameraInfo?.exposureState
-        val range = exposureState?.exposureCompensationRange
-        if (range != null && !range.isEmpty()) {
-            val current = exposureState.exposureCompensationIndex
-            addColorSlider(panel, "EV · bù sáng", range.lower, range.upper, current) { value ->
-                camera?.cameraControl?.setExposureCompensationIndex(value)
-                statusText.text = "PRO · EV ${value}"
-            }
-        } else {
-            panel.addView(text("Thiết bị không cung cấp điều chỉnh EV qua CameraX.", 12f, Color.LTGRAY))
-        }
-        val lockButton = button(if (focusLocked) "AF / AE: ĐANG KHÓA" else "AF / AE: TỰ ĐỘNG")
-        lockButton.setOnClickListener {
-            focusLocked = !focusLocked
-            lockButton.text = if (focusLocked) "AF / AE: ĐANG KHÓA" else "AF / AE: TỰ ĐỘNG"
-            focusAt(previewView.width / 2f, previewView.height / 2f)
-        }
-        panel.addView(lockButton)
-
-        val refocus = button("LẤY NÉT / ĐO SÁNG LẠI")
-        refocus.setOnClickListener {
-            focusLocked = false
-            focusAt(previewView.width / 2f, previewView.height / 2f)
-        }
-        panel.addView(refocus)
-        panel.addView(text("ISO và tốc độ màn trập thủ công cần điều khiển Camera2 riêng và còn tùy phần cứng; bản này chưa giả lập hai thông số đó.", 11f, Color.LTGRAY))
-        addPanelClose(panel)
-    }
-
-    private fun showVideoPanel() {
-        val panel = createPanel("CART3R VIDEO SETTINGS")
-        panel.addView(text("Độ phân giải quay", 13f))
-        val qualities = listOf("4K" to Quality.UHD, "1080p" to Quality.FHD, "720p" to Quality.HD, "SD" to Quality.SD)
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        qualities.forEach { (label, quality) ->
-            val b = button(label)
-            b.setOnClickListener {
-                selectedVideoQuality = quality
-                if (currentMode == "Video" && !isRecording) bindCamera()
-                statusText.text = "VIDEO · ${selectedVideoQualityLabel()} (nếu được hỗ trợ)"
-            }
-            row.addView(b, weightParams())
-        }
-        panel.addView(row)
-        val audio = button(if (audioEnabled) "Âm thanh: BẬT" else "Âm thanh: TẮT")
-        audio.setOnClickListener {
-            audioEnabled = !audioEnabled
-            audio.text = if (audioEnabled) "Âm thanh: BẬT" else "Âm thanh: TẮT"
-        }
-        panel.addView(audio)
-        panel.addView(text("FPS phụ thuộc cấu hình camera/encoder mà máy công bố; ứng dụng chưa ép FPS không được hỗ trợ.", 11f, Color.LTGRAY))
-        addPanelClose(panel)
-    }
-
-    private fun addColorSlider(
-        panel: LinearLayout,
-        label: String,
-        minimum: Int,
-        maximum: Int,
-        initial: Int,
-        changed: (Int) -> Unit
-    ) {
-
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setBackgroundColor(0xEE171717.toInt())
         }
 
-        row.addView(text(label, 12f))
-
-        val slider = SeekBar(this).apply {
-            max = maximum - minimum
-            progress = initial - minimum
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
         }
 
-        slider.setOnSeekBarChangeListener(
-            object : SeekBar.OnSeekBarChangeListener {
+        header.addView(
+            text(title, 15, true),
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
 
-                override fun onProgressChanged(
-                    seekBar: SeekBar?,
-                    progress: Int,
-                    fromUser: Boolean
-                ) {
-                    changed(progress + minimum)
-                }
-
-                override fun onStartTrackingTouch(
-                    seekBar: SeekBar?
-                ) {}
-
-                override fun onStopTrackingTouch(
-                    seekBar: SeekBar?
-                ) {}
+        header.addView(
+            button("ĐÓNG") {
+                root.removeView(box)
+                panel = null
             }
         )
 
-        row.addView(slider)
-        panel.addView(row)
-    }
+        box.addView(header)
+        panel = box
 
-    private fun updateColorEffect() {
-
-        if (android.os.Build.VERSION.SDK_INT < 31) {
-            return
-        }
-
-        val saturation = saturationValue / 100f
-        val contrast = contrastValue / 100f
-        val brightness = exposureValue * 0.4f
-
-        val matrix = android.graphics.ColorMatrix()
-        matrix.setSaturation(saturation)
-
-        val warm = whiteBalanceWarmth * 0.45f
-        val contrastMatrix = android.graphics.ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, brightness + warm,
-                0f, contrast, 0f, 0f, brightness,
-                0f, 0f, contrast, 0f, brightness - warm,
-                0f, 0f, 0f, 1f, 0f
-            )
+        val params = FrameLayout.LayoutParams(
+            -1, -2, Gravity.BOTTOM
         )
-        matrix.postConcat(contrastMatrix)
+        params.setMargins(dp(8), 0, dp(8), dp(150))
 
-        previewView.setRenderEffect(
-            RenderEffect.createColorFilterEffect(
-                android.graphics.ColorMatrixColorFilter(matrix)
-            )
-        )
+        root.addView(box, params)
     }
-
-    // GALLERY
 
     private fun openGallery() {
-        // Ưu tiên ứng dụng Thư viện mặc định của Xiaomi/POCO, không ép mở Google Photos.
         try {
-            val miGallery = packageManager.getLaunchIntentForPackage("com.miui.gallery")
-            if (miGallery != null) {
-                startActivity(miGallery)
-                return
+            val intent = if (recentUri != null) {
+                android.content.Intent(
+                    android.content.Intent.ACTION_VIEW
+                ).apply {
+                    setDataAndType(recentUri, "image/*")
+                    addFlags(
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            } else {
+                android.content.Intent(
+                    android.content.Intent.ACTION_VIEW,
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                )
             }
 
-            val galleryIntent = android.content.Intent.makeMainSelectorActivity(
-                android.content.Intent.ACTION_MAIN,
-                android.content.Intent.CATEGORY_APP_GALLERY
-            )
-            if (galleryIntent.resolveActivity(packageManager) != null) {
-                startActivity(galleryIntent)
-                return
-            }
-
-            message("Máy không tìm thấy ứng dụng Thư viện hệ thống")
+            startActivity(intent)
         } catch (_: Exception) {
-            message("Không thể mở Thư viện hệ thống")
+            toast("Không tìm thấy ứng dụng thư viện.")
         }
     }
 
-    private fun message(value: String) {
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+
+            window.insetsController?.let {
+                it.hide(
+                    WindowInsets.Type.statusBars() or
+                        WindowInsets.Type.navigationBars()
+                )
+                it.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        }
+    }
+
+    private fun timestamp(): String =
+        SimpleDateFormat(
+            "yyyyMMdd_HHmmss",
+            Locale.US
+        ).format(Date())
+
+    private fun text(
+        value: String,
+        size: Int,
+        bold: Boolean = false
+    ) = TextView(this).apply {
+        text = value
+        textSize = size.toFloat()
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER_VERTICAL
+
+        if (bold) {
+            setTypeface(
+                typeface,
+                android.graphics.Typeface.BOLD
+            )
+        }
+    }
+
+    private fun button(
+        label: String,
+        action: () -> Unit
+    ) = Button(this).apply {
+        text = label
+        textSize = 10f
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        backgroundTintList =
+            android.content.res.ColorStateList.valueOf(
+                0xFF343434.toInt()
+            )
+        setPadding(dp(5), dp(2), dp(5), dp(2))
+        setOnClickListener { action() }
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    private fun dp(value: Float): Float =
+        value * resources.displayMetrics.density
+
+    private fun toast(message: String) {
         Toast.makeText(
             this,
-            value,
+            message,
             Toast.LENGTH_SHORT
         ).show()
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-
-        recording?.stop()
-
-        cameraExecutor.shutdown()
-
-        detector.close()
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
     }
 
-    // AI GUIDE OVERLAY
+    override fun onDestroy() {
+        try {
+            recording?.stop()
+            provider?.unbindAll()
+            cameraExecutor.shutdown()
+        } catch (_: Exception) {}
 
-    private inner class GuideOverlay :
-        View(this@MainActivity) {
-
-        private val paint = Paint(
-            Paint.ANTI_ALIAS_FLAG
-        ).apply {
-            color = Color.rgb(0, 190, 255)
-            strokeWidth = dp(2).toFloat()
-            style = Paint.Style.STROKE
-        }
-
-        private val textPaint = Paint(
-            Paint.ANTI_ALIAS_FLAG
-        ).apply {
-            color = Color.WHITE
-            textSize = dp(13).toFloat()
-            style = Paint.Style.FILL
-        }
-
-        private var detectedBox: RectF? = null
-        private var focusX: Float? = null
-        private var focusY: Float? = null
-        private var compositionHint: String = "Đang tìm chủ thể..."
-
-        fun showFocusPoint(x: Float, y: Float) {
-            focusX = x
-            focusY = y
-            invalidate()
-        }
-
-        fun updateCompositionHint(centerX: Float, centerY: Float) {
-            val horizontal = when {
-                centerX < 0.40f -> "LIA TRÁI"
-                centerX > 0.60f -> "LIA PHẢI"
-                else -> "GIỮ NGANG"
-            }
-            val vertical = when {
-                centerY < 0.38f -> "HẠ MÁY"
-                centerY > 0.62f -> "NÂNG MÁY"
-                else -> "GIỮ ĐỘ CAO"
-            }
-            compositionHint = if (horizontal == "GIỮ NGANG" && vertical == "GIỮ ĐỘ CAO")
-                "BỐ CỤC ỔN · GIỮ MÁY"
-            else "$horizontal · $vertical"
-            invalidate()
-        }
-
-        fun setDetectedBox(
-            left: Float,
-            top: Float,
-            right: Float,
-            bottom: Float
-        ) {
-            detectedBox = RectF(
-                left * width,
-                top * height,
-                right * width,
-                bottom * height
-            )
-
-            invalidate()
-        }
-
-        fun clearBox() {
-            detectedBox = null
-            compositionHint = "Đang tìm chủ thể..."
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-
-            val fx = focusX
-            val fy = focusY
-            if (fx != null && fy != null) {
-                val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.YELLOW
-                    style = Paint.Style.STROKE
-                    strokeWidth = dp(2).toFloat()
-                }
-                canvas.drawCircle(fx, fy, dp(24).toFloat(), focusPaint)
-                focusX = null
-                focusY = null
-            }
-
-            if (!aiEnabled) return
-
-            val box = detectedBox
-
-            if (box != null) {
-
-                canvas.drawRoundRect(
-                    box,
-                    dp(12).toFloat(),
-                    dp(12).toFloat(),
-                    paint
-                )
-
-                canvas.drawText(
-                    "AI SUBJECT",
-                    box.left,
-                    (box.top - dp(10)).coerceAtLeast(dp(20).toFloat()),
-                    textPaint
-                )
-                val hintBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(190, 0, 0, 0)
-                    style = Paint.Style.FILL
-                }
-                val hintY = height - dp(16).toFloat()
-                canvas.drawRoundRect(RectF(dp(8).toFloat(), hintY - dp(30), width - dp(8).toFloat(), hintY + dp(8)), dp(8).toFloat(), dp(8).toFloat(), hintBackground)
-                canvas.drawText(compositionHint, dp(18).toFloat(), hintY, textPaint)
-
-            } else {
-
-                val centerX = width / 2f
-                val centerY = height / 2f
-
-                val size = dp(110).toFloat()
-
-                val guide = RectF(
-                    centerX - size,
-                    centerY - size,
-                    centerX + size,
-                    centerY + size
-                )
-
-                canvas.drawRoundRect(
-                    guide,
-                    dp(15).toFloat(),
-                    dp(15).toFloat(),
-                    paint
-                )
-
-                canvas.drawText(
-                    "Đang tìm chủ thể · lia chậm",
-                    centerX - dp(90),
-                    centerY + size + dp(25),
-                    textPaint
-                )
-            }
-        }
+        super.onDestroy()
     }
 }
