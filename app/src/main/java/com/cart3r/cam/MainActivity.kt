@@ -643,7 +643,7 @@ matrix.setSaturation(saturationValue / 100f)
         )
     }
 
-   private fun applyColorToBitmap(
+  private fun applyColorToBitmap(
     source: Bitmap,
     matrix: ColorMatrix
 ): Bitmap {
@@ -670,6 +670,7 @@ matrix.setSaturation(saturationValue / 100f)
 
     return output
 }
+   
     private fun saveBitmap(bitmap: Bitmap) {
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,
