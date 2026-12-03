@@ -567,16 +567,14 @@ override fun onStopTrackingTouch(seekBar: SeekBar?) {}
     }
 
     private fun updateColorEffect() {
-        val matrix = createColorMatrix()
-        val filter = ColorMatrixColorFilter(matrix)
+    val filter = ColorMatrixColorFilter(createColorMatrix())
 
-        previewView.setLayerType(
-            View.LAYER_TYPE_HARDWARE,
-            Paint().apply { colorFilter = filter }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        previewView.setRenderEffect(
+            android.graphics.RenderEffect.createColorFilterEffect(filter)
         )
-
-        previewView.setColorFilterCompat(filter)
     }
+}
 private fun applyColorToBitmap(
         source: Bitmap,
         matrix: ColorMatrix
@@ -654,10 +652,6 @@ private fun applyColorToBitmap(
                 Toast.LENGTH_SHORT
             ).show()
         }
-    }
-
-    private fun updateColorEffectCompat() {
-        updateColorEffect()
     }
 
     private fun android.view.View.setColorFilterCompat(
