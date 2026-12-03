@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
-import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -24,15 +23,18 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var captureButton: Button
+    private lateinit var switchButton: Button
     private lateinit var statusText: TextView
-    private var imageCapture: ImageCapture? = null
 
-    private val requestCameraPermission =
+    private var imageCapture: ImageCapture? = null
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var isFrontCamera = false
+    private var isSwitching = false
+
+    private val requestPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) startCamera() else {
-                statusText.text = "Cần quyền camera để sử dụng CART3R CAM"
-                captureButton.isEnabled = false
-            }
+            if (granted) startCamera()
+            else statusText.text = "Cần quyền camera"
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,7 +46,7 @@ class MainActivity : AppCompatActivity() {
         ) {
             startCamera()
         } else {
-            requestCameraPermission.launch(Manifest.permission.CAMERA)
+            requestPermission.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -57,33 +59,39 @@ class MainActivity : AppCompatActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
-        root.addView(
-            previewView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
+
+        root.addView(previewView, FrameLayout.LayoutParams(
+            -1, -1
+        ))
 
         statusText = TextView(this).apply {
-            text = "CART3R CAM  •  CAMERA"
+            text = "CART3R CAM"
             textSize = 14f
-            setTextColor(android.graphics.Color.WHITE)
-            setPadding(dp(18), dp(14), dp(18), dp(14))
+            setTextColor(-1)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             setBackgroundColor(0x66000000)
         }
-        root.addView(
-            statusText,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            ).apply { topMargin = dp(22) }
-        )
+
+        root.addView(statusText, FrameLayout.LayoutParams(
+            -2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = dp(22) })
+
+        switchButton = Button(this).apply {
+            text = "ĐỔI CAM ↻"
+            isAllCaps = false
+            setOnClickListener { switchCamera() }
+            isEnabled = false
+        }
+
+        root.addView(switchButton, FrameLayout.LayoutParams(
+            dp(125), dp(48), Gravity.TOP or Gravity.END
+        ).apply {
+topMargin = dp(82)
+            marginEnd = dp(12)
+        })
 
         captureButton = Button(this).apply {
             text = "CHỤP ẢNH"
-            textSize = 16f
             isAllCaps = false
             setTextColor(android.graphics.Color.BLACK)
             setBackgroundTintList(
@@ -92,43 +100,104 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { takePhoto() }
             isEnabled = false
         }
-        root.addView(
-            captureButton,
-            FrameLayout.LayoutParams(dp(190), dp(58), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-                .apply { bottomMargin = dp(36) }
-        )
+
+        root.addView(captureButton, FrameLayout.LayoutParams(
+            dp(190), dp(58), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(36) })
 
         setContentView(root)
     }
 
     private fun startCamera() {
-        statusText.text = "Đang khởi động camera…"
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
-        cameraProviderFuture.addListener({
-            try {
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-                val captureUseCase = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .build()
-                imageCapture = captureUseCase
+        statusText.text = "Đang khởi động..."
+        val future = ProcessCameraProvider.getInstance(this)
 
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(
-                    this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    captureUseCase
-                )
-                captureButton.isEnabled = true
-                statusText.text = "CART3R CAM  •  SẴN SÀNG"
-            } catch (error: Exception) {
-                statusText.text = "Không thể mở camera: ${error.localizedMessage ?: "lỗi không xác định"}"
-                captureButton.isEnabled = false
+        future.addListener({
+            try {
+                cameraProvider = future.get()
+                bindCamera()
+            } catch (e: Exception) {
+                statusText.text = "Lỗi camera: ${e.message}"
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun bindCamera() {
+        val provider = cameraProvider ?: return
+        isSwitching = true
+        captureButton.isEnabled = false
+        switchButton.isEnabled = false
+
+        try {
+            val selector = if (isFrontCamera)
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            else
+                CameraSelector.DEFAULT_BACK_CAMERA
+
+            if (!provider.hasCamera(selector)) {
+                statusText.text = "Camera không khả dụng"
+                return
+            }
+
+            val preview = Preview.Builder().build().also {
+                it.surfaceProvider = previewView.surfaceProvider
+            }
+
+            val capture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .build()
+
+            provider.unbindAll()
+            provider.bindToLifecycle(
+                this, selector, preview, capture
+            )
+
+            imageCapture = capture
+            statusText.text = if (isFrontCamera)
+                "CART3R CAM • CAMERA TRƯỚC"
+            else
+                "CART3R CAM • CAMERA SAU"
+
+            captureButton.isEnabled = true
+            switchButton.isEnabled = true
+
+        } catch (e: Exception) {
+            statusText.text = "Không thể mở camera: ${e.message}"
+        } finally {
+            isSwitching = false
+            switchButton.isEnabled = true
+        }
+    }
+
+    private fun switchCamera() {
+        if (isSwitching) return
+
+        val provider = cameraProvider ?: return
+        val nextFront = !isFrontCamera
+
+        val selector = if (nextFront)
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        else
+            CameraSelector.DEFAULT_BACK_CAMERA
+
+        try {
+            if (!provider.hasCamera(selector)) {
+                Toast.makeText(
+                    this, "Camera không khả dụng",
+Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+
+            isFrontCamera = nextFront
+            bindCamera()
+
+        } catch (e: Exception) {
+            Toast.makeText(
+                this, "Lỗi đổi camera: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun takePhoto() {
@@ -136,35 +205,43 @@ class MainActivity : AppCompatActivity() {
         captureButton.isEnabled = false
 
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "CART3R_${System.currentTimeMillis()}.jpg")
+            put(
+                MediaStore.Images.Media.DISPLAY_NAME,
+                "CART3R_${System.currentTimeMillis()}.jpg"
+            )
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/CART3R-CAM")
+            put(
+                MediaStore.Images.Media.RELATIVE_PATH,
+                "Pictures/CART3R-CAM"
+            )
         }
 
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(
+        val output = ImageCapture.OutputFileOptions.Builder(
             contentResolver,
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             values
         ).build()
 
         capture.takePicture(
-            outputOptions,
+            output,
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                override fun onImageSaved(
+                    result: ImageCapture.OutputFileResults
+                ) {
                     captureButton.isEnabled = true
                     Toast.makeText(
                         this@MainActivity,
-                        "Đã lưu ảnh vào Pictures/CART3R-CAM",
-                        Toast.LENGTH_LONG
+                        "Đã lưu ảnh!",
+                        Toast.LENGTH_SHORT
                     ).show()
                 }
 
-                override fun onError(exception: ImageCaptureException) {
+                override fun onError(error: ImageCaptureException) {
                     captureButton.isEnabled = true
                     Toast.makeText(
                         this@MainActivity,
-                        "Chụp ảnh thất bại: ${exception.message}",
+                        "Lỗi chụp: ${error.message}",
                         Toast.LENGTH_LONG
                     ).show()
                 }
