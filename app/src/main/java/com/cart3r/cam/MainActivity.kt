@@ -342,16 +342,16 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
 
-        listOf("Đêm", "Chân dung", "Ảnh", "Video", "Pro").forEach {
-            val b = button(it)
+        listOf("Đêm", "Chân dung", "Ảnh", "Video", "Pro").forEach { mode ->
+    val b = button(mode)
 
-            b.setOnClickListener {
-                selectMode(it)
-            }
+    b.setOnClickListener {
+        selectMode(mode)
+    }
 
-            modeRow.addView(b, weightParams())
+    modeRow.addView(b, weightParams())
         }
-
+        
         root.addView(modeRow)
 
         // Shutter
