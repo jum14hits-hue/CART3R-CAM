@@ -671,56 +671,43 @@ matrix.setSaturation(saturationValue / 100f)
     return output
 }
    
-    private fun saveBitmap(bitmap: Bitmap) {
-        val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,
-                "CART3R_${System.currentTimeMillis()}.jpg")
-            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(
-                android.provider.MediaStore.Images.Media.RELATIVE_PATH,
-                android.os.Environment.DIRECTORY_PICTURES + "/CART3R CAM"
-            )
-        }
-
-        val uri = contentResolver.insert(
-            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            values
+   private fun saveBitmap(bitmap: Bitmap): Boolean {
+    val values = android.content.ContentValues().apply {
+        put(
+            android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+            "CART3R_${System.currentTimeMillis()}.jpg"
         )
-
-        if (uri == null) {
-            runOnUiThread {
-                Toast.makeText(
-                    this,
-                    "Không thể lưu ảnh",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            return
-        }
-
-        try {
-            contentResolver.openOutputStream(uri)?.use { output ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)
-            }
-
-            runOnUiThread {
-                Toast.makeText(
-                    this,
-                    "Đã lưu ảnh vào thư viện",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        } catch (e: Exception) {
-            contentResolver.delete(uri, null, null)
-            runOnUiThread {
-                Toast.makeText(
-                    this,
-                    "Lỗi lưu ảnh: ${e.message}",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
+        put(
+            android.provider.MediaStore.Images.Media.MIME_TYPE,
+            "image/jpeg"
+        )
+        put(
+            android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+            android.os.Environment.DIRECTORY_PICTURES + "/CART3R CAM"
+        )
     }
+
+    val uri = contentResolver.insert(
+        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        values
+    ) ?: return false
+
+    return try {
+        val output = contentResolver.openOutputStream(uri)
+            ?: throw Exception("Không mở được file")
+
+        output.use {
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) {
+                throw Exception("Không ghi được ảnh")
+            }
+        }
+
+        true
+    } catch (e: Exception) {
+        contentResolver.delete(uri, null, null)
+        false
+    }
+}
 
     private fun showMessage(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
