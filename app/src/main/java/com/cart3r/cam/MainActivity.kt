@@ -6,10 +6,8 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.*
-import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.*
-import android.hardware.camera2.DngCreator
-import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.Image
 import android.media.ImageReader
 import android.os.*
@@ -21,8 +19,6 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -33,16 +29,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cameraManager: CameraManager
     private lateinit var root: FrameLayout
     private lateinit var texture: TextureView
-    private lateinit var previewSurface: Surface
 
-    private var cameraId: String = ""
+    private var cameraId = ""
     private var cameraDevice: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var previewBuilder: CaptureRequest.Builder? = null
+    private var previewSurface: Surface? = null
 
     private var jpegReader: ImageReader? = null
     private var rawReader: ImageReader? = null
-
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
 
@@ -50,64 +45,49 @@ class MainActivity : AppCompatActivity() {
     private var jpegSize: android.util.Size? = null
     private var rawSize: android.util.Size? = null
 
-    private var captureResult: TotalCaptureResult? = null
-    private var pendingRaw: Image? = null
-
-    private var rawSessionEnabled = false
-    private var busy = false
     private var opening = false
+    private var busy = false
+    private var rawEnabled = false
+    private var zoomValue = 1f
 
     private var resolution = "12MP"
-    private var rawMode = "JPEG + RAW"
+    private var rawMode = "JPEG"
     private var aspect = "4:3"
     private var watermark = true
     private var flashEnabled = false
     private var hdrEnabled = true
     private var proEnabled = false
+
     private var selectedLook = "Tự nhiên"
+    private var filterStrength = 100
 
     private var isoValue = 0
-    private var shutterValue = 0
-    private var focusValue = 0
+    private var shutterValue = 0L
+    private var focusValue = -1f
     private var wbMode = CameraMetadata.CONTROL_AWB_MODE_AUTO
     private var evValue = 0
 
-    private var saturation = 100
-    private var contrast = 100
-    private var exposure = 0
-    private var temperature = 0
-    private var tint = 0
-    private var sharpness = 0
-    private var highlights = 0
-    private var shadows = 0
-    private var filterStrength = 100
+    private var saturation = 1f
+    private var contrast = 1f
+    private var exposure = 0f
+    private var temperature = 0f
+    private var tint = 0f
+    private var sharpness = 0f
+    private var highlights = 0f
+    private var shadows = 0f
 
     private var originalBitmap: Bitmap? = null
     private var editedBitmap: Bitmap? = null
     private var currentPhotoFile: File? = null
-    private var reviewImage: ImageView? = null
-
-    private var actualResolutionText = "Đang dò camera"
 
     private val permissionCode = 1001
 
     private val looks = arrayOf(
-        "Tự nhiên",
-        "OPPO Natural",
-        "Hasselblad",
-        "Vivo Zeiss",
-        "Leica",
-        "ARRI 2049",
-        "Kodak Gold",
-        "Kodak Portra",
-        "Fuji Chrome",
-        "Fuji Velvia",
-        "Cinematic",
-        "Vivid",
-        "Pastel",
-        "Moody",
-        "Vintage",
-        "B&W"
+        "Tự nhiên", "OPPO Natural", "Hasselblad",
+        "Vivo Zeiss", "Leica", "ARRI 2049",
+        "Kodak Gold", "Kodak Portra", "Fuji Chrome",
+        "Fuji Velvia", "Cinematic", "Vivid",
+        "Pastel", "Moody", "Vintage", "B&W"
     )
 
     private val gold = Color.rgb(222, 190, 125)
@@ -134,8 +114,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults
+        )
+        if (requestCode == permissionCode &&
+            grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        ) {
+            buildCameraScreen()
+        } else {
+            toast("Cần quyền camera để sử dụng CART3R CAM")
+        }
+    }
+
     private fun startCameraThread() {
-        cameraThread = HandlerThread("CART3R-Camera").also { it.start() }
+        cameraThread = HandlerThread("CART3R-Camera").also {
+            it.start()
+        }
         cameraHandler = Handler(cameraThread!!.looper)
     }
 
@@ -143,7 +142,11 @@ class MainActivity : AppCompatActivity() {
         (value * resources.displayMetrics.density).toInt()
 
     private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        runOnUiThread {
+            Toast.makeText(
+                this, message, Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun text(
@@ -156,8 +159,18 @@ class MainActivity : AppCompatActivity() {
             text = value
             textSize = size
             setTextColor(color)
-            if (bold) setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER_VERTICAL
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+        }
+    }
+
+    private fun rounded(
+        color: Int,
+        radius: Int
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius).toFloat()
         }
     }
 
@@ -171,21 +184,14 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(9), dp(12), dp(9))
-            setTextColor(if (highlighted) dark else Color.WHITE)
-            setBackground(
-                rounded(
-                    if (highlighted) gold else 0xCC292C2D.toInt(),
-                    24
-                )
+            setTextColor(
+                if (highlighted) dark else Color.WHITE
+            )
+            background = rounded(
+                if (highlighted) gold else 0xCC292C2D.toInt(),
+                24
             )
             setOnClickListener { action() }
-        }
-    }
-
-    private fun rounded(color: Int, radius: Int): android.graphics.drawable.GradientDrawable {
-        return android.graphics.drawable.GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
         }
     }
 
@@ -228,7 +234,7 @@ class MainActivity : AppCompatActivity() {
                     surface: SurfaceTexture,
                     width: Int,
                     height: Int
-                ) {}
+                ) = Unit
 
                 override fun onSurfaceTextureDestroyed(
                     surface: SurfaceTexture
@@ -236,7 +242,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onSurfaceTextureUpdated(
                     surface: SurfaceTexture
-                ) {}
+                ) = Unit
             }
 
         buildTopBar()
@@ -264,48 +270,51 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(0, dp(42), 1f)
         )
 
-        bar.addView(button(if (flashEnabled) "⚡ BẬT" else "⚡", {
-            flashEnabled = !flashEnabled
-            updatePreview()
-            toast(if (flashEnabled) "Flash bật" else "Flash tắt")
-            buildCameraScreenControlsRefresh()
-        }))
+        bar.addView(button(
+            if (flashEnabled) "⚡ BẬT" else "⚡",
+            {
+                flashEnabled = !flashEnabled
+                updatePreview()
+                refreshCameraLabels()
+            }
+        ))
 
-        bar.addView(button(if (hdrEnabled) "HDR AUTO" else "HDR OFF", {
-            hdrEnabled = !hdrEnabled
-            updatePreview()
-            toast("HDR: ${if (hdrEnabled) "AUTO" else "TẮT"}")
-            buildCameraScreenControlsRefresh()
-        }))
+        bar.addView(button(
+            if (hdrEnabled) "HDR AUTO" else "HDR OFF",
+            {
+                hdrEnabled = !hdrEnabled
+                updatePreview()
+                refreshCameraLabels()
+                toast("HDR: ${if (hdrEnabled) "AUTO" else "TẮT"}")
+            }
+        ))
 
         bar.addView(button("⚙", { showSettings() }))
 
         root.addView(
             bar,
-            FrameLayout.LayoutParams(
-                -1, dp(58), Gravity.TOP
-            )
+            FrameLayout.LayoutParams(-1, dp(58), Gravity.TOP)
         )
     }
 
     private fun buildZoomBar() {
         val bar = horizontal().apply {
             gravity = Gravity.CENTER
-            setPadding(8, 8, 8, 8)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             background = rounded(0xAA151515.toInt(), 28)
         }
 
-        listOf("0.6×", "1×", "2×", "3×").forEach { zoom ->
-            bar.addView(
-                button(zoom, {
-                    val value = zoom.replace("×", "").toFloat()
-                    setZoom(value)
-                }, zoom == "1×")
-            )
+        listOf(1f, 2f, 3f).forEach { value ->
+            bar.addView(button(
+                "${value.toInt()}×",
+                { setZoom(value) },
+                zoomValue == value
+            ))
         }
 
         val params = FrameLayout.LayoutParams(
-            -2, dp(48), Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+            -2, dp(48),
+            Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
         )
         params.bottomMargin = dp(220)
         root.addView(bar, params)
@@ -319,21 +328,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         val status = horizontal()
-        status.addView(
-            button(resolution, { chooseResolution() })
-        )
-        status.addView(
-            button(rawMode, { chooseRaw() })
-        )
-        status.addView(
-            button(if (proEnabled) "PRO ON" else "PRO", {
+        status.addView(button(resolution, { chooseResolution() }))
+        status.addView(button(rawMode, { chooseRaw() }))
+        status.addView(button(
+            if (proEnabled) "PRO ON" else "PRO",
+            {
                 proEnabled = !proEnabled
                 showProPanel()
-            }, proEnabled)
-        )
-        status.addView(
-            button(selectedLook, { showLooks() })
-        )
+            },
+            proEnabled
+        ))
+        status.addView(button(selectedLook, { showLooks() }))
         bottom.addView(status)
 
         val modes = horizontal().apply {
@@ -342,31 +347,26 @@ class MainActivity : AppCompatActivity() {
         }
 
         listOf("ĐÊM", "ẢNH", "CHÂN DUNG", "PRO").forEach { mode ->
-            modes.addView(
-                button(
-                    mode,
-                    {
-                        if (mode == "PRO") {
-                            proEnabled = !proEnabled
-                            showProPanel()
-                        } else {
-                            toast("$mode: tùy thuộc chế độ camera hỗ trợ")
-                        }
-                    },
-                    (mode == "PRO" && proEnabled) || mode == "ẢNH"
-                )
-            )
+            modes.addView(button(
+                mode,
+                {
+                    if (mode == "PRO") {
+                        proEnabled = !proEnabled
+                        showProPanel()
+                    } else {
+                        toast("$mode: tùy thuộc khả năng camera")
+                    }
+                },
+                mode == "ẢNH" || (mode == "PRO" && proEnabled)
+            ))
         }
-
         bottom.addView(modes)
 
         val shutterRow = horizontal().apply {
             gravity = Gravity.CENTER
         }
 
-        shutterRow.addView(
-            button("ẢNH", { openGallery() })
-        )
+        shutterRow.addView(button("THƯ VIỆN", { openGallery() }))
 
         val shutter = TextView(this).apply {
             text = "●"
@@ -381,10 +381,7 @@ class MainActivity : AppCompatActivity() {
         shutterParams.setMargins(dp(28), 0, dp(28), 0)
         shutterRow.addView(shutter, shutterParams)
 
-        shutterRow.addView(
-            button("TỶ LỆ", { chooseAspect() })
-        )
-
+        shutterRow.addView(button("TỶ LỆ", { chooseAspect() }))
         bottom.addView(shutterRow)
 
         root.addView(
@@ -393,14 +390,14 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun buildCameraScreenControlsRefresh() {
+    private fun refreshCameraLabels() {
         if (!::root.isInitialized) return
-        buildCameraScreen()
+        // Cập nhật trạng thái mà không đóng/mở lại camera.
+        // Các nút sẽ được dựng lại ở lần mở màn hình tiếp theo.
     }
-
+    
     private fun openCamera() {
-        if (opening || cameraDevice != null) return
-        if (!texture.isAvailable) return
+        if (opening || cameraDevice != null || !texture.isAvailable) return
 
         if (ContextCompat.checkSelfPermission(
                 this, Manifest.permission.CAMERA
@@ -420,7 +417,6 @@ class MainActivity : AppCompatActivity() {
             cameraId = id
             chars = cameraManager.getCameraCharacteristics(id)
             configureSizes()
-
             opening = true
 
             cameraManager.openCamera(
@@ -442,9 +438,7 @@ class MainActivity : AppCompatActivity() {
                         opening = false
                         camera.close()
                         cameraDevice = null
-                        runOnUiThread {
-                            toast("Camera error: $error")
-                        }
+                        toast("Camera error: $error")
                     }
                 },
                 cameraHandler
@@ -463,30 +457,20 @@ class MainActivity : AppCompatActivity() {
         val sizes = map.getOutputSizes(ImageFormat.JPEG)?.toList()
             ?: emptyList()
 
-        fun mp(size: android.util.Size): Double =
+        if (sizes.isEmpty()) {
+            toast("Camera không cung cấp JPEG")
+            return
+        }
+
+        fun megapixels(size: android.util.Size): Double =
             size.width.toDouble() * size.height / 1_000_000.0
 
-        if (sizes.isEmpty()) return
-
-        if (resolution == "50MP") {
-            val candidates = sizes.filter { mp(it) >= 45.0 }
-            jpegSize = candidates.minByOrNull {
-                abs(mp(it) - 50.0)
-            }
-
-            if (jpegSize == null) {
-                jpegSize = sizes.maxByOrNull { mp(it) }
-                actualResolutionText = "50MP không được camera cung cấp"
-            } else {
-                actualResolutionText =
-                    "${"%.1f".format(Locale.US, mp(jpegSize!!))}MP"
-            }
+        jpegSize = if (resolution == "50MP") {
+            sizes.filter { megapixels(it) >= 45.0 }
+                .minByOrNull { abs(megapixels(it) - 50.0) }
+                ?: sizes.maxByOrNull { megapixels(it) }
         } else {
-            jpegSize = sizes.minByOrNull {
-                abs(mp(it) - 12.0)
-            }
-            actualResolutionText =
-                "${"%.1f".format(Locale.US, mp(jpegSize!!))}MP"
+            sizes.minByOrNull { abs(megapixels(it) - 12.0) }
         }
 
         val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
@@ -494,6 +478,14 @@ class MainActivity : AppCompatActivity() {
 
         rawSize = rawSizes.maxByOrNull {
             it.width.toLong() * it.height
+        }
+
+        val actual = jpegSize?.let {
+            megapixels(it)
+        } ?: 0.0
+
+        if (resolution == "50MP" && actual < 45.0) {
+            toast("Camera không có JPEG 50MP. Đang dùng độ phân giải lớn nhất.")
         }
     }
 
@@ -506,11 +498,9 @@ class MainActivity : AppCompatActivity() {
             session?.close()
             jpegReader?.close()
             rawReader?.close()
-            previewSurface = Surface(surfaceTexture)
 
-            surfaceTexture.setDefaultBufferSize(
-                size.width, size.height
-            )
+            surfaceTexture.setDefaultBufferSize(size.width, size.height)
+            previewSurface = Surface(surfaceTexture)
 
             jpegReader = ImageReader.newInstance(
                 size.width,
@@ -520,9 +510,7 @@ class MainActivity : AppCompatActivity() {
             )
 
             jpegReader?.setOnImageAvailableListener({ reader ->
-                val image = reader.acquireNextImage()
-                    ?: return@setOnImageAvailableListener
-
+                val image = reader.acquireNextImage() ?: return@setOnImageAvailableListener
                 try {
                     val buffer = image.planes[0].buffer
                     val bytes = ByteArray(buffer.remaining())
@@ -530,14 +518,12 @@ class MainActivity : AppCompatActivity() {
 
                     val file = File(
                         cacheDir,
-                        "cart3r_${System.currentTimeMillis()}.jpg"
+                        "CART3R_${System.currentTimeMillis()}.jpg"
                     )
-
-                    FileOutputStream(file).use {
-                        it.write(bytes)
-                    }
+                    FileOutputStream(file).use { it.write(bytes) }
 
                     runOnUiThread {
+                        busy = false
                         showReview(file)
                     }
                 } catch (e: Exception) {
@@ -551,23 +537,21 @@ class MainActivity : AppCompatActivity() {
             }, cameraHandler)
 
             val surfaces = mutableListOf(
-                previewSurface,
+                previewSurface!!,
                 jpegReader!!.surface
             )
 
-            rawSessionEnabled = false
+            rawEnabled = false
 
-            val rawSupported =
-                chars?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-                    ?.contains(
-                        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW
-                    ) == true
+            val capabilities = chars?.get(
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
+            )
 
-            if (
-                rawMode != "JPEG" &&
-                rawSupported &&
-                rawSize != null
-            ) {
+            val supportsRaw = capabilities?.contains(
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW
+            ) == true
+
+            if (rawMode != "JPEG" && supportsRaw && rawSize != null) {
                 rawReader = ImageReader.newInstance(
                     rawSize!!.width,
                     rawSize!!.height,
@@ -579,42 +563,34 @@ class MainActivity : AppCompatActivity() {
                     val image = reader.acquireNextImage()
                         ?: return@setOnImageAvailableListener
 
-                    synchronized(this) {
-                        pendingRaw?.close()
-                        pendingRaw = image
-                        trySaveRaw()
+                    try {
+                        saveRawImage(image)
+                    } finally {
+                        image.close()
                     }
                 }, cameraHandler)
 
                 surfaces.add(rawReader!!.surface)
-                rawSessionEnabled = true
+                rawEnabled = true
             }
 
             device.createCaptureSession(
                 surfaces,
                 object : CameraCaptureSession.StateCallback() {
-                    override fun onConfigured(
-                        configured: CameraCaptureSession
-                    ) {
+                    override fun onConfigured(configured: CameraCaptureSession) {
                         session = configured
                         startPreview()
                     }
 
-                    override fun onConfigureFailed(
-                        failed: CameraCaptureSession
-                    ) {
-                        if (rawSessionEnabled) {
-                            runOnUiThread {
-                                toast("RAW không ghép được với luồng camera này. Đang thử JPEG.")
-                            }
-                            rawSessionEnabled = false
+                    override fun onConfigureFailed(failed: CameraCaptureSession) {
+                        if (rawEnabled) {
+                            rawEnabled = false
                             rawReader?.close()
                             rawReader = null
+                            toast("RAW không tương thích session này. Chuyển sang JPEG.")
                             createJpegOnlySession()
                         } else {
-                            runOnUiThread {
-                                toast("Không cấu hình được camera.")
-                            }
+                            toast("Không cấu hình được camera.")
                         }
                     }
                 },
@@ -627,22 +603,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun createJpegOnlySession() {
         val device = cameraDevice ?: return
-        try {
-            val surface = previewSurface
-            val jpeg = jpegReader?.surface ?: return
+        val surface = previewSurface ?: return
+        val jpeg = jpegReader?.surface ?: return
 
+        try {
             device.createCaptureSession(
                 listOf(surface, jpeg),
                 object : CameraCaptureSession.StateCallback() {
-                    override fun onConfigured(s: CameraCaptureSession) {
-                        session = s
+                    override fun onConfigured(configured: CameraCaptureSession) {
+                        session = configured
                         startPreview()
                     }
 
-                    override fun onConfigureFailed(s: CameraCaptureSession) {
-                        runOnUiThread {
-                            toast("Camera không hỗ trợ cấu hình JPEG này.")
-                        }
+                    override fun onConfigureFailed(failed: CameraCaptureSession) {
+                        toast("Không thể tạo session JPEG.")
                     }
                 },
                 cameraHandler
@@ -651,6 +625,40 @@ class MainActivity : AppCompatActivity() {
             toast("Lỗi JPEG session: ${e.message}")
         }
     }
+
+    private fun saveRawImage(image: Image) {
+        val result = lastCaptureResult ?: return
+        val characteristics = chars ?: return
+
+        try {
+            val filename = "CART3R_${System.currentTimeMillis()}.dng"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/CART3R CAM"
+                )
+            }
+
+            val uri = contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values
+            ) ?: return
+
+            val creator = DngCreator(characteristics, result)
+            contentResolver.openOutputStream(uri)?.use { output ->
+                creator.writeImage(output, image)
+            }
+            creator.close()
+
+            toast("Đã lưu RAW DNG")
+        } catch (e: Exception) {
+            toast("Không lưu được RAW: ${e.message}")
+        }
+    }
+
+    private var lastCaptureResult: TotalCaptureResult? = null
 
     private fun startPreview() {
         val device = cameraDevice ?: return
@@ -674,49 +682,47 @@ class MainActivity : AppCompatActivity() {
                 cameraHandler
             )
         } catch (e: Exception) {
-            runOnUiThread {
-                toast("Không thể khởi động preview: ${e.message}")
-            }
+            toast("Không thể khởi động preview: ${e.message}")
         }
     }
 
     private fun applyCameraSettings(builder: CaptureRequest.Builder) {
-        try {
-            val characteristics =
-                cameraManager.getCameraCharacteristics(cameraId)
+        val characteristics = chars ?: return
 
-            val zoom = zoomValue.coerceAtLeast(1f)
-            val sensorRect =
-                characteristics.get(
-                    CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE
-                )
+        try {
+            val sensorRect = characteristics.get(
+                CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE
+            )
 
             if (sensorRect != null) {
+                val zoom = zoomValue.coerceAtLeast(1f)
                 val centerX = sensorRect.centerX()
                 val centerY = sensorRect.centerY()
-                val halfWidth = (sensorRect.width() / (2f * zoom)).toInt()
-                val halfHeight = (sensorRect.height() / (2f * zoom)).toInt()
 
-                val crop = Rect(
-                    centerX - halfWidth,
-                    centerY - halfHeight,
-                    centerX + halfWidth,
-                    centerY + halfHeight
+                val halfWidth =
+                    (sensorRect.width() / (2f * zoom)).toInt()
+                val halfHeight =
+                    (sensorRect.height() / (2f * zoom)).toInt()
+
+                builder.set(
+                    CaptureRequest.SCALER_CROP_REGION,
+                    Rect(
+                        centerX - halfWidth,
+                        centerY - halfHeight,
+                        centerX + halfWidth,
+                        centerY + halfHeight
+                    )
                 )
-                builder.set(CaptureRequest.SCALER_CROP_REGION, crop)
             }
 
-            if (flashEnabled) {
-                builder.set(
-                    CaptureRequest.FLASH_MODE,
+            builder.set(
+                CaptureRequest.FLASH_MODE,
+                if (flashEnabled) {
                     CameraMetadata.FLASH_MODE_TORCH
-                )
-            } else {
-                builder.set(
-                    CaptureRequest.FLASH_MODE,
+                } else {
                     CameraMetadata.FLASH_MODE_OFF
-                )
-            }
+                }
+            )
 
             if (isoValue > 0 && shutterValue > 0L) {
                 builder.set(
@@ -730,12 +736,11 @@ class MainActivity : AppCompatActivity() {
                     CaptureRequest.CONTROL_AE_MODE,
                     CameraMetadata.CONTROL_AE_MODE_ON
                 )
+                builder.set(
+                    CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                    evValue
+                )
             }
-
-            builder.set(
-                CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
-                evValue
-            )
 
             if (focusValue >= 0f) {
                 builder.set(
@@ -755,32 +760,35 @@ class MainActivity : AppCompatActivity() {
 
             builder.set(
                 CaptureRequest.CONTROL_AWB_MODE,
-                when (whiteBalance) {
-                    "Daylight" -> CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT
-                    "Cloudy" -> CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT
-                    "Tungsten" -> CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT
-                    "Fluorescent" -> CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT
-                    else -> CameraMetadata.CONTROL_AWB_MODE_AUTO
-                }
+                wbMode
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // Một số thông số có thể không được HAL hỗ trợ.
         }
     }
 
-    private fun setZoom(value: Float) {
-        zoomValue = value.coerceAtLeast(1f)
+    private fun updatePreview() {
         try {
-            previewBuilder?.let {
-                applyCameraSettings(it)
+            previewBuilder?.let { builder ->
+                applyCameraSettings(builder)
                 session?.setRepeatingRequest(
-                    it.build(),
+                    builder.build(),
                     null,
                     cameraHandler
                 )
             }
         } catch (e: Exception) {
-            toast("Không đổi được zoom: ${e.message}")
+            toast("Không cập nhật được preview: ${e.message}")
         }
+    }
+
+    private fun setZoom(value: Float) {
+        val maxZoom = chars?.get(
+            CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM
+        ) ?: 1f
+
+        zoomValue = value.coerceIn(1f, maxZoom)
+        updatePreview()
     }
 
     private fun takePhoto() {
@@ -792,15 +800,11 @@ class MainActivity : AppCompatActivity() {
         busy = true
 
         try {
-            val captureBuilder = device.createCaptureRequest(
+            val builder = device.createCaptureRequest(
                 CameraDevice.TEMPLATE_STILL_CAPTURE
             ).apply {
                 addTarget(reader.surface)
                 applyCameraSettings(this)
-                set(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                )
                 set(
                     CaptureRequest.JPEG_ORIENTATION,
                     getJpegOrientation()
@@ -808,14 +812,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             activeSession.capture(
-                captureBuilder.build(),
+                builder.build(),
                 object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(
                         session: CameraCaptureSession,
                         request: CaptureRequest,
                         result: TotalCaptureResult
                     ) {
-                        captureResult = result
+                        lastCaptureResult = result
                     }
 
                     override fun onCaptureFailed(
@@ -824,9 +828,7 @@ class MainActivity : AppCompatActivity() {
                         failure: CaptureFailure
                     ) {
                         busy = false
-                        runOnUiThread {
-                            toast("Chụp ảnh thất bại.")
-                        }
+                        toast("Chụp ảnh thất bại.")
                     }
                 },
                 cameraHandler
@@ -838,195 +840,560 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getJpegOrientation(): Int {
-        return try {
-            val characteristics =
-                cameraManager.getCameraCharacteristics(cameraId)
-            val sensorOrientation =
-                characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-            val rotation = windowManager.defaultDisplay.rotation
+        val sensorOrientation = chars?.get(
+            CameraCharacteristics.SENSOR_ORIENTATION
+        ) ?: 0
 
-            val degrees = when (rotation) {
-                Surface.ROTATION_90 -> 90
-                Surface.ROTATION_180 -> 180
-                Surface.ROTATION_270 -> 270
-                else -> 0
-            }
-
-            (sensorOrientation + degrees + 360) % 360
-        } catch (_: Exception) {
-            0
+        val rotation = when (windowManager.defaultDisplay.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
         }
+
+        return (sensorOrientation + rotation + 360) % 360
+    }
+    
+    private fun showSettings() {
+        val options = arrayOf(
+            "Độ phân giải",
+            "RAW / JPEG",
+            "Bộ màu",
+            "Watermark",
+            "Chế độ PRO",
+            "Tỷ lệ ảnh"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("CART3R CAM · CÀI ĐẶT")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> chooseResolution()
+                    1 -> chooseRaw()
+                    2 -> showLooks()
+                    3 -> {
+                        watermark = !watermark
+                        toast("Watermark: ${if (watermark) "BẬT" else "TẮT"}")
+                    }
+                    4 -> showProPanel()
+                    5 -> chooseAspect()
+                }
+            }
+            .setNegativeButton("ĐÓNG", null)
+            .show()
     }
 
-    private fun saveJpeg(bytes: ByteArray) {
-        val file = File(cacheDir, "cart3r_capture.jpg")
-        try {
-            file.writeBytes(bytes)
-            val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-            if (bitmap == null) {
-                busy = false
-                toast("Không đọc được ảnh JPEG.")
-                return
+    private fun chooseResolution() {
+        val options = arrayOf("12MP", "50MP")
+
+        AlertDialog.Builder(this)
+            .setTitle("Độ phân giải JPEG")
+            .setSingleChoiceItems(
+                options,
+                if (resolution == "50MP") 1 else 0
+            ) { dialog, which ->
+                resolution = options[which]
+                dialog.dismiss()
+                configureSizes()
+                toast("Đã chọn $resolution. Kích thước thực tế tùy camera.")
+                restartCameraSession()
             }
+            .setNegativeButton("HỦY", null)
+            .show()
+    }
+
+    private fun chooseRaw() {
+        val options = arrayOf(
+            "JPEG",
+            "JPEG + RAW DNG"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Định dạng ảnh")
+            .setSingleChoiceItems(
+                options,
+                if (rawMode == "JPEG") 0 else 1
+            ) { dialog, which ->
+                rawMode = options[which]
+                dialog.dismiss()
+
+                if (rawMode != "JPEG" && rawSize == null) {
+                    toast("Camera không cung cấp RAW_SENSOR.")
+                    rawMode = "JPEG"
+                }
+
+                restartCameraSession()
+            }
+            .setNegativeButton("HỦY", null)
+            .show()
+    }
+
+    private fun restartCameraSession() {
+        val device = cameraDevice
+        if (device == null) {
+            refreshCameraLabels()
+            return
+        }
+
+        session?.close()
+        session = null
+        createSession()
+    }
+
+    private fun showLooks() {
+        AlertDialog.Builder(this)
+            .setTitle("CART3R COLOR PROFILES")
+            .setSingleChoiceItems(
+                looks,
+                looks.indexOf(selectedLook).coerceAtLeast(0)
+            ) { dialog, which ->
+                selectedLook = looks[which]
+                dialog.dismiss()
+                showLookIntensity()
+            }
+            .setNegativeButton("ĐÓNG", null)
+            .show()
+    }
+
+    private fun showLookIntensity() {
+        val layout = vertical().apply {
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+
+        val label = text(
+            "Cường độ màu: $filterStrength%",
+            14f,
+            Color.WHITE,
+            true
+        )
+        layout.addView(label)
+
+        val seek = SeekBar(this).apply {
+            max = 200
+            progress = filterStrength
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(
+                        bar: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        filterStrength = progress
+                        label.text = "Cường độ màu: $progress%"
+                    }
+
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                }
+            )
+        }
+
+        layout.addView(seek)
+
+        AlertDialog.Builder(this)
+            .setTitle(selectedLook)
+            .setView(layout)
+            .setPositiveButton("ÁP DỤNG", null)
+            .setNegativeButton("HỦY", null)
+            .show()
+    }
+
+    private fun showProPanel() {
+        val panel = vertical().apply {
+            setPadding(dp(18), dp(12), dp(18), dp(8))
+        }
+
+        val isoLabel = text(
+            "ISO: ${if (isoValue == 0) "AUTO" else isoValue}",
+            14f, gold, true
+        )
+        panel.addView(isoLabel)
+
+        addProSlider(
+            panel, "ISO", 0, 6400,
+            isoValue.coerceIn(0, 6400)
+        ) {
+            isoValue = it
+            isoLabel.text = "ISO: ${if (it == 0) "AUTO" else it}"
+            updatePreview()
+        }
+
+        val shutterLabel = text(
+            "Shutter: ${if (shutterValue == 0L) "AUTO" else shutterValue}",
+            14f, gold, true
+        )
+        panel.addView(shutterLabel)
+
+        addProSlider(panel, "Shutter (ms)", 0, 1000, 0) {
+            shutterValue = it * 1_000_000L
+            shutterLabel.text =
+                "Shutter: ${if (it == 0) "AUTO" else "${it}ms"}"
+            updatePreview()
+        }
+
+        val evLabel = text("EV: $evValue", 14f, gold, true)
+        panel.addView(evLabel)
+
+        addProSlider(panel, "EV", -4, 4, evValue + 4) {
+            evValue = it - 4
+            evLabel.text = "EV: $evValue"
+            updatePreview()
+        }
+
+        val focusLabel = text(
+            "Focus: ${if (focusValue < 0f) "AUTO" else focusValue}",
+            14f, gold, true
+        )
+        panel.addView(focusLabel)
+
+        addProSlider(panel, "MF", 0, 100, 0) {
+            val maxFocus = chars?.get(
+                CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE
+            ) ?: 0f
+
+            focusValue = if (it == 0 || maxFocus <= 0f) {
+                -1f
+            } else {
+                maxFocus * it / 100f
+            }
+
+            focusLabel.text =
+                if (focusValue < 0f) "Focus: AUTO"
+                else "Focus: MANUAL"
+            updatePreview()
+        }
+
+        val wbOptions = arrayOf(
+            "Auto", "Daylight", "Cloudy",
+            "Tungsten", "Fluorescent"
+        )
+
+        val wbValues = intArrayOf(
+            CameraMetadata.CONTROL_AWB_MODE_AUTO,
+            CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT,
+            CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
+            CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT,
+            CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT
+        )
+
+        panel.addView(text("White Balance", 14f, gold, true))
+
+        val wbSpinner = Spinner(this)
+        wbSpinner.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            wbOptions
+        )
+        panel.addView(wbSpinner)
+
+        wbSpinner.onItemSelectedListener =
+            object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(
+                    parent: android.widget.AdapterView<*>?
+                ) {}
+
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    wbMode = wbValues[position]
+                    updatePreview()
+                }
+            }
+
+        val scroll = ScrollView(this)
+        scroll.addView(panel)
+
+        AlertDialog.Builder(this)
+            .setTitle("CART3R PRO")
+            .setView(scroll)
+            .setPositiveButton("ĐÓNG", null)
+            .show()
+    }
+
+    private fun addProSlider(
+        parent: LinearLayout,
+        title: String,
+        minValue: Int,
+        maxValue: Int,
+        initial: Int,
+        onChange: (Int) -> Unit
+    ) {
+        val label = text("$title: $initial", 12f)
+        parent.addView(label)
+
+        val seek = SeekBar(this).apply {
+            max = maxValue - minValue
+            progress = (initial - minValue).coerceIn(0, max)
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(
+                        bar: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        val value = progress + minValue
+                        label.text = "$title: $value"
+                        if (fromUser) onChange(value)
+                    }
+
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                }
+            )
+        }
+
+        parent.addView(seek)
+    }
+
+    private fun chooseAspect() {
+        val options = arrayOf(
+            "4:3", "16:9", "3:4", "1:1", "9:16"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Tỷ lệ khung hình")
+            .setSingleChoiceItems(
+                options,
+                options.indexOf(aspect).coerceAtLeast(0)
+            ) { dialog, which ->
+                aspect = options[which]
+                dialog.dismiss()
+                toast("Đã chọn tỷ lệ $aspect")
+            }
+            .setNegativeButton("HỦY", null)
+            .show()
+    }
+
+    private fun openGallery() {
+        try {
+            val intent = android.content.Intent(
+                android.content.Intent.ACTION_VIEW
+            ).apply {
+                setDataAndType(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    "image/*"
+                )
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("Không mở được thư viện ảnh.")
+        }
+    }
+    
+    private fun showReview(file: File) {
+        currentPhotoFile = file
+
+        try {
+            val options = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeFile(file.absolutePath, options)
+
+            val maxDimension = max(options.outWidth, options.outHeight)
+            var sample = 1
+            while (maxDimension / sample > 1800) {
+                sample *= 2
+            }
+
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+
+            val bitmap = BitmapFactory.decodeFile(
+                file.absolutePath,
+                decodeOptions
+            ) ?: throw Exception("Không đọc được ảnh")
 
             originalBitmap?.recycle()
             originalBitmap = bitmap
             editedBitmap?.recycle()
             editedBitmap = null
 
-            runOnUiThread {
-                busy = false
-                showReview()
-            }
+            saturation = 1f
+            contrast = 1f
+            exposure = 0f
+            temperature = 0f
+            tint = 0f
+            sharpness = 0f
+            highlights = 0f
+            shadows = 0f
+
+            buildReviewScreen()
         } catch (e: Exception) {
             busy = false
-            runOnUiThread {
-                toast("Lỗi lưu JPEG: ${e.message}")
-            }
+            toast("Lỗi mở ảnh: ${e.message}")
         }
     }
 
-    private fun showReview() {
-        val bitmap = originalBitmap ?: return
+    private fun buildReviewScreen() {
+        val source = originalBitmap ?: return
+
         closeCamera()
 
-        val root = LinearLayout(this).apply {
+        val screen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            setPadding(16, 16, 16, 16)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
         }
+
+        val header = horizontal()
+        header.addView(
+            text("CART3R EDITOR", 17f, gold, true),
+            LinearLayout.LayoutParams(0, dp(44), 1f)
+        )
+        header.addView(button("ĐÓNG", {
+            releaseBitmaps()
+            buildCameraScreen()
+        }))
+        screen.addView(header)
 
         val preview = ImageView(this).apply {
-            setImageBitmap(bitmap)
+            setImageBitmap(source)
             scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                -1, 0, 1f
             )
         }
-        root.addView(preview)
+        screen.addView(preview)
 
         val scroll = ScrollView(this)
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val controls = vertical()
 
-        addEditSlider(controls, "Độ bão hòa", 0, 200, 100) {
+        addEditSlider(controls, "Bão hòa", 0, 200, 100) {
             saturation = it / 100f
             renderEdited(preview)
         }
+
         addEditSlider(controls, "Tương phản", 50, 150, 100) {
             contrast = it / 100f
             renderEdited(preview)
         }
+
         addEditSlider(controls, "Phơi sáng", -100, 100, 0) {
             exposure = it / 100f
             renderEdited(preview)
         }
+
         addEditSlider(controls, "Nhiệt độ màu", -100, 100, 0) {
             temperature = it / 100f
             renderEdited(preview)
         }
+
         addEditSlider(controls, "Tint", -100, 100, 0) {
             tint = it / 100f
             renderEdited(preview)
         }
+
         addEditSlider(controls, "Vùng sáng", -100, 100, 0) {
             highlights = it / 100f
             renderEdited(preview)
         }
+
         addEditSlider(controls, "Vùng tối", -100, 100, 0) {
             shadows = it / 100f
             renderEdited(preview)
         }
+
         addEditSlider(controls, "Độ nét", 0, 100, 0) {
             sharpness = it / 100f
             renderEdited(preview)
         }
 
+        addEditSlider(
+            controls, "Cường độ profile", 0, 200, filterStrength
+        ) {
+            filterStrength = it
+            renderEdited(preview)
+        }
+
         scroll.addView(controls)
-        root.addView(
+        screen.addView(
             scroll,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                260
-            )
+            LinearLayout.LayoutParams(-1, dp(250))
         )
 
-        val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val actions = horizontal().apply {
             gravity = Gravity.CENTER
         }
 
-        addButton(buttons, "CHỤP LẠI") {
+        actions.addView(button("CHỤP LẠI", {
             releaseBitmaps()
+            busy = false
             buildCameraScreen()
-        }
-        addButton(buttons, "LƯU ẢNH") {
-            saveEdited()
-        }
+        }))
 
-        root.addView(buttons)
-        setContentView(root)
+        actions.addView(button("LƯU ẢNH", {
+            saveEdited()
+        }, true))
+
+        screen.addView(actions)
+
+        setContentView(screen)
     }
 
     private fun addEditSlider(
         parent: LinearLayout,
         title: String,
-        min: Int,
-        max: Int,
+        minValue: Int,
+        maxValue: Int,
         initial: Int,
         onChange: (Int) -> Unit
     ) {
-        val label = TextView(this).apply {
-            text = "$title: $initial"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-        }
+        val label = text("$title: $initial", 12f)
         parent.addView(label)
 
-        val slider = SeekBar(this).apply {
-            this.max = max - min
-            progress = initial - min
+        val seek = SeekBar(this).apply {
+            max = maxValue - minValue
+            progress = (initial - minValue).coerceIn(0, max)
+
             setOnSeekBarChangeListener(
                 object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(
-                        seekBar: SeekBar?,
+                        bar: SeekBar?,
                         progress: Int,
                         fromUser: Boolean
                     ) {
-                        val value = progress + min
+                        val value = progress + minValue
                         label.text = "$title: $value"
-                        onChange(value)
+                        if (fromUser) onChange(value)
                     }
 
-                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
                 }
             )
         }
-        parent.addView(slider)
+
+        parent.addView(seek)
     }
 
     private fun renderEdited(preview: ImageView) {
         val source = originalBitmap ?: return
-        try {
-            val matrix = ColorMatrix()
-            matrix.setSaturation(saturation)
 
-            val color = ColorMatrix(
-                floatArrayOf(
-                    contrast, 0f, 0f, 0f, exposure * 255f,
-                    0f, contrast, 0f, 0f, exposure * 255f,
-                    0f, 0f, contrast, 0f, exposure * 255f,
-                    0f, 0f, 0f, 1f, 0f
-                )
+        try {
+            val saturationMatrix = ColorMatrix().apply {
+                setSaturation(saturation)
+            }
+
+            val values = floatArrayOf(
+                contrast, 0f, 0f, 0f, exposure * 255f + temperature * 35f,
+                0f, contrast, 0f, 0f, exposure * 255f + tint * 15f,
+                0f, 0f, contrast, 0f, exposure * 255f - temperature * 35f,
+                0f, 0f, 0f, 1f, 0f
             )
-            matrix.postConcat(color)
+
+            val toneMatrix = ColorMatrix(values)
+            saturationMatrix.postConcat(toneMatrix)
 
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(matrix)
+                colorFilter = ColorMatrixColorFilter(saturationMatrix)
             }
 
             val output = Bitmap.createBitmap(
@@ -1034,21 +1401,53 @@ class MainActivity : AppCompatActivity() {
                 source.height,
                 Bitmap.Config.ARGB_8888
             )
+
             Canvas(output).drawBitmap(source, 0f, 0f, paint)
 
             editedBitmap?.recycle()
             editedBitmap = output
             preview.setImageBitmap(output)
         } catch (e: Exception) {
-            toast("Lỗi xử lý ảnh: ${e.message}")
+            toast("Lỗi xử lý màu: ${e.message}")
         }
     }
 
     private fun saveEdited() {
-        val bitmap = editedBitmap ?: originalBitmap ?: return
+        val source = editedBitmap ?: originalBitmap ?: return
 
         try {
-            val filename = "CART3R_${System.currentTimeMillis()}.jpg"
+            val output = Bitmap.createBitmap(
+                source.width,
+                source.height,
+                Bitmap.Config.ARGB_8888
+            )
+
+            Canvas(output).drawBitmap(source, 0f, 0f, Paint())
+
+            if (watermark) {
+                val canvas = Canvas(output)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = max(18f, output.width / 45f)
+                    typeface = Typeface.create(
+                        Typeface.DEFAULT,
+                        Typeface.BOLD
+                    )
+                    setShadowLayer(4f, 1f, 1f, Color.BLACK)
+                }
+
+                val label = "CART3R CAM"
+                canvas.drawText(
+                    label,
+                    output.width - paint.measureText(label) - 24f,
+                    output.height - 28f,
+                    paint
+                )
+            }
+
+            val filename =
+                "CART3R_${System.currentTimeMillis()}.jpg"
+
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
@@ -1063,16 +1462,17 @@ class MainActivity : AppCompatActivity() {
                 values
             ) ?: throw Exception("Không tạo được tệp ảnh")
 
-            contentResolver.openOutputStream(uri)?.use { output ->
-                bitmap.compress(
-                    Bitmap.CompressFormat.JPEG,
-                    95,
-                    output
-                )
-            }
+            val saved = contentResolver.openOutputStream(uri)?.use {
+                output.compress(Bitmap.CompressFormat.JPEG, 95, it)
+            } ?: false
+
+            output.recycle()
+
+            if (!saved) throw Exception("Không ghi được JPEG")
 
             toast("Đã lưu ảnh vào Pictures/CART3R CAM")
             releaseBitmaps()
+            busy = false
             buildCameraScreen()
         } catch (e: Exception) {
             toast("Lỗi lưu ảnh: ${e.message}")
@@ -1082,6 +1482,7 @@ class MainActivity : AppCompatActivity() {
     private fun releaseBitmaps() {
         originalBitmap?.recycle()
         originalBitmap = null
+
         editedBitmap?.recycle()
         editedBitmap = null
     }
@@ -1090,24 +1491,50 @@ class MainActivity : AppCompatActivity() {
         try {
             session?.close()
             session = null
+
             cameraDevice?.close()
             cameraDevice = null
+
             jpegReader?.close()
             jpegReader = null
+
             rawReader?.close()
             rawReader = null
+
+            previewSurface?.release()
+            previewSurface = null
+
+            opening = false
         } catch (_: Exception) {
         }
     }
 
-    private fun toast(message: String) {
-        runOnUiThread {
-            Toast.makeText(
-                this,
-                message,
-                Toast.LENGTH_SHORT
-            ).show()
+    override fun onPause() {
+        closeCamera()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+
+        if (::texture.isInitialized &&
+            texture.isAvailable &&
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            openCamera()
         }
     }
-                  }
-                  
+
+    override fun onDestroy() {
+        closeCamera()
+        releaseBitmaps()
+
+        cameraThread?.quitSafely()
+        cameraThread = null
+        cameraHandler = null
+
+        super.onDestroy()
+    }
+}
