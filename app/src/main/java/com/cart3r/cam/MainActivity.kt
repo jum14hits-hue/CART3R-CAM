@@ -123,8 +123,12 @@ class MainActivity : AppCompatActivity() {
 
         cameraExecutor = Executors.newSingleThreadExecutor()
 
-        hideSystemBars()
         buildInterface()
+
+        // Chỉ ẩn thanh hệ thống sau khi Activity đã gắn giao diện.
+        window.decorView.post {
+            hideSystemBars()
+        }
 
         val permissions = mutableListOf(
             Manifest.permission.CAMERA
@@ -154,18 +158,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideSystemBars() {
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.let {
-                it.hide(WindowInsets.Type.statusBars())
-                it.systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        // Không để lỗi điều khiển system bars làm ứng dụng văng khi mở.
+        try {
+            val decorView = window.decorView
+
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val controller = window.insetsController
+
+                if (controller != null) {
+                    controller.hide(
+                        WindowInsets.Type.statusBars() or
+                            WindowInsets.Type.navigationBars()
+                    )
+                    controller.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else {
+                    @Suppress("DEPRECATION")
+                    decorView.systemUiVisibility =
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                decorView.systemUiVisibility =
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
             }
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility =
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        } catch (_: Exception) {
+            // Giữ ứng dụng hoạt động ngay cả khi thiết bị không hỗ trợ ẩn system bars.
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::root.isInitialized) {
+            window.decorView.post { hideSystemBars() }
         }
     }
 
