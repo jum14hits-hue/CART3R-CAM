@@ -38,7 +38,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cameraExecutor: java.util.concurrent.ExecutorService
 
     private var provider: ProcessCameraProvider? = null
-    private var camera: Camera? = null
+    private var camera: androidx.camera.core.Camera? = null
     private var capture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
