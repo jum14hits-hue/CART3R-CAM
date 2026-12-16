@@ -1544,6 +1544,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun releaseBitmaps() {
+        renderSequence++
+        isRendering = false
         originalBitmap?.recycle()
         originalBitmap = null
 
