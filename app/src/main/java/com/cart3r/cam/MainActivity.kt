@@ -4,6 +4,7 @@ package com.cart3r.cam
 import android.Manifest
 import android.app.AlertDialog
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -20,6 +21,7 @@ import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -60,6 +62,13 @@ class MainActivity : AppCompatActivity() {
 
     private var selectedLook = "Tự nhiên"
     private var filterStrength = 100
+    private var selectedEffect = "OFF"
+    private var styleTone = 0
+    private var styleColor = 0
+    private var customLut: ColorEngine.Lut3D? = null
+    private val imageExecutor = Executors.newSingleThreadExecutor()
+    private var renderSequence = 0
+    private var isRendering = false
 
     private var isoValue = 0
     private var shutterValue = 0L
@@ -82,13 +91,7 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionCode = 1001
 
-    private val looks = arrayOf(
-        "Tự nhiên", "OPPO Natural", "Hasselblad",
-        "Vivo Zeiss", "Leica", "ARRI 2049",
-        "Kodak Gold", "Kodak Portra", "Fuji Chrome",
-        "Fuji Velvia", "Cinematic", "Vivid",
-        "Pastel", "Moody", "Vintage", "B&W"
-    )
+    private val looks = ColorEngine.profileNames.toTypedArray()
 
     private val gold = Color.rgb(222, 190, 125)
     private val dark = Color.rgb(13, 14, 15)
@@ -340,6 +343,7 @@ class MainActivity : AppCompatActivity() {
         ))
         status.addView(button(selectedLook, { showLooks() }))
         bottom.addView(status)
+        bottom.addView(button("STYLE PAD · LUT · VHS", { showStylePad() }, true))
 
         val modes = horizontal().apply {
             gravity = Gravity.CENTER
@@ -940,62 +944,113 @@ class MainActivity : AppCompatActivity() {
         createSession()
     }
 
-    private fun showLooks() {
-        AlertDialog.Builder(this)
-            .setTitle("CART3R COLOR PROFILES")
-            .setSingleChoiceItems(
-                looks,
-                looks.indexOf(selectedLook).coerceAtLeast(0)
-            ) { dialog, which ->
-                selectedLook = looks[which]
-                dialog.dismiss()
-                showLookIntensity()
+    private fun showLooks() = showStylePad()
+
+    private fun showStylePad() {
+        val panel = vertical().apply {
+            setPadding(dp(18), dp(10), dp(18), dp(8))
+        }
+        panel.addView(text("PROFILE MÀU", 13f, gold, true))
+        val profileSpinner = Spinner(this)
+        profileSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, looks
+        )
+        profileSpinner.setSelection(looks.indexOf(selectedLook).coerceAtLeast(0))
+        profileSpinner.onItemSelectedListener =
+            object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    selectedLook = looks[position]
+                }
             }
+        panel.addView(profileSpinner)
+
+        fun addStyleSlider(labelText: String, initial: Int, maxValue: Int, update: (Int) -> Unit) {
+            val label = text(labelText + ": " + initial, 12f)
+            panel.addView(label)
+            panel.addView(SeekBar(this).apply {
+                max = maxValue
+                progress = initial.coerceIn(0, maxValue)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (fromUser) {
+                            label.text = labelText + ": " + progress
+                            update(progress)
+                        }
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+            })
+        }
+
+        addStyleSlider("Cường độ", filterStrength, 200) { filterStrength = it }
+        addStyleSlider("Tone", styleTone + 100, 200) { styleTone = it - 100 }
+        addStyleSlider("Color", styleColor + 100, 200) { styleColor = it - 100 }
+        panel.addView(button("HIỆU ỨNG: " + selectedEffect, { chooseAnalogEffect() }))
+        panel.addView(button(
+            if (customLut == null) "NẠP LUT .CUBE" else "ĐỔI LUT .CUBE",
+            { openLutPicker() }
+        ))
+        panel.addView(button("BỎ LUT ĐANG NẠP", {
+            customLut = null
+            toast("Đã bỏ LUT tùy chỉnh")
+        }))
+
+        val scroll = ScrollView(this)
+        scroll.addView(panel)
+        AlertDialog.Builder(this)
+            .setTitle("CART3R STYLE PAD")
+            .setView(scroll)
+            .setPositiveButton("XONG", null)
             .setNegativeButton("ĐÓNG", null)
             .show()
     }
 
-    private fun showLookIntensity() {
-        val layout = vertical().apply {
-            setPadding(dp(20), dp(12), dp(20), dp(8))
-        }
-
-        val label = text(
-            "Cường độ màu: $filterStrength%",
-            14f,
-            Color.WHITE,
-            true
-        )
-        layout.addView(label)
-
-        val seek = SeekBar(this).apply {
-            max = 200
-            progress = filterStrength
-            setOnSeekBarChangeListener(
-                object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(
-                        bar: SeekBar?,
-                        progress: Int,
-                        fromUser: Boolean
-                    ) {
-                        filterStrength = progress
-                        label.text = "Cường độ màu: $progress%"
-                    }
-
-                    override fun onStartTrackingTouch(bar: SeekBar?) {}
-                    override fun onStopTrackingTouch(bar: SeekBar?) {}
-                }
-            )
-        }
-
-        layout.addView(seek)
-
+    private fun chooseAnalogEffect() {
+        val options = arrayOf("OFF", "NTSC", "VHS", "NTSC + VHS")
         AlertDialog.Builder(this)
-            .setTitle(selectedLook)
-            .setView(layout)
-            .setPositiveButton("ÁP DỤNG", null)
+            .setTitle("Giả lập analog / retro")
+            .setSingleChoiceItems(options, options.indexOf(selectedEffect).coerceAtLeast(0)) { dialog, which ->
+                selectedEffect = options[which]
+                dialog.dismiss()
+                showStylePad()
+            }
             .setNegativeButton("HỦY", null)
             .show()
+    }
+
+    private fun openLutPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            startActivityForResult(intent, 4202)
+        } catch (e: Exception) {
+            toast("Không mở được trình chọn LUT: " + e.message)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4202 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            try {
+                val cubeText = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: throw IllegalArgumentException("Không đọc được tệp LUT")
+                customLut = ColorEngine.parseCube(cubeText)
+                toast("Đã nạp LUT 3D: " + customLut?.size + "³")
+            } catch (e: Exception) {
+                customLut = null
+                toast("LUT không hợp lệ: " + (e.message ?: "lỗi định dạng"))
+            }
+        }
     }
 
     private fun showProPanel() {
@@ -1336,6 +1391,7 @@ class MainActivity : AppCompatActivity() {
         screen.addView(actions)
 
         setContentView(screen)
+        renderEdited(preview)
     }
 
     private fun addEditSlider(
@@ -1376,43 +1432,51 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderEdited(preview: ImageView) {
         val source = originalBitmap ?: return
+        val token = ++renderSequence
+        val look = selectedLook
+        val strength = filterStrength
+        val tone = styleTone
+        val color = styleColor
+        val effect = selectedEffect
+        val lut = customLut
+        val sat = saturation
+        val con = contrast
+        val exp = exposure
+        val temp = temperature
+        val tintValue = tint
+        isRendering = true
 
-        try {
-            val saturationMatrix = ColorMatrix().apply {
-                setSaturation(saturation)
+        imageExecutor.execute {
+            val output = try {
+                ColorEngine.apply(
+                    source, look, strength, tone, color, effect, lut,
+                    sat, con, exp, temp, tintValue
+                )
+            } catch (e: Exception) {
+                null
             }
-
-            val values = floatArrayOf(
-                contrast, 0f, 0f, 0f, exposure * 255f + temperature * 35f,
-                0f, contrast, 0f, 0f, exposure * 255f + tint * 15f,
-                0f, 0f, contrast, 0f, exposure * 255f - temperature * 35f,
-                0f, 0f, 0f, 1f, 0f
-            )
-
-            val toneMatrix = ColorMatrix(values)
-            saturationMatrix.postConcat(toneMatrix)
-
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(saturationMatrix)
+            runOnUiThread {
+                if (token != renderSequence || originalBitmap !== source || isFinishing) {
+                    output?.recycle()
+                    return@runOnUiThread
+                }
+                isRendering = false
+                if (output == null) {
+                    toast("Không xử lý được ảnh màu.")
+                } else {
+                    editedBitmap?.recycle()
+                    editedBitmap = output
+                    preview.setImageBitmap(output)
+                }
             }
-
-            val output = Bitmap.createBitmap(
-                source.width,
-                source.height,
-                Bitmap.Config.ARGB_8888
-            )
-
-            Canvas(output).drawBitmap(source, 0f, 0f, paint)
-
-            editedBitmap?.recycle()
-            editedBitmap = output
-            preview.setImageBitmap(output)
-        } catch (e: Exception) {
-            toast("Lỗi xử lý màu: ${e.message}")
         }
     }
 
     private fun saveEdited() {
+        if (isRendering) {
+            toast("Đang xử lý màu, chờ một chút rồi lưu ảnh.")
+            return
+        }
         val source = editedBitmap ?: originalBitmap ?: return
 
         try {
@@ -1532,6 +1596,7 @@ class MainActivity : AppCompatActivity() {
         releaseBitmaps()
 
         cameraThread?.quitSafely()
+        imageExecutor.shutdownNow()
         cameraThread = null
         cameraHandler = null
 
