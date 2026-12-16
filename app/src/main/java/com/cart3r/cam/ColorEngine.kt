@@ -162,6 +162,7 @@ object ColorEngine {
         val isNtsc = effect.contains("NTSC")
         val isVhs = effect.contains("VHS")
         val chromaShift = if (isVhs) 2 else if (isNtsc) 1 else 0
+        val lutSample = FloatArray(3)
 
         for (y in 0 until height) {
             for (x in 0 until width) {
@@ -191,10 +192,11 @@ object ColorEngine {
                 }
 
                 if (lut != null) {
-                    val mapped = sampleLut(lut, r, g, b)
-                    r = r * (1f - amount.coerceAtMost(1f)) + mapped[0] * amount.coerceAtMost(1f)
-                    g = g * (1f - amount.coerceAtMost(1f)) + mapped[1] * amount.coerceAtMost(1f)
-                    b = b * (1f - amount.coerceAtMost(1f)) + mapped[2] * amount.coerceAtMost(1f)
+                    sampleLut(lut, r, g, b, lutSample)
+                    val lutMix = amount.coerceAtMost(1f)
+                    r = r * (1f - lutMix) + lutSample[0] * lutMix
+                    g = g * (1f - lutMix) + lutSample[1] * lutMix
+                    b = b * (1f - lutMix) + lutSample[2] * lutMix
                 }
 
                 if (isNtsc || isVhs) {
@@ -238,7 +240,13 @@ object ColorEngine {
         }
     }
 
-    private fun sampleLut(lut: Lut3D, red: Float, green: Float, blue: Float): FloatArray {
+    private fun sampleLut(
+        lut: Lut3D,
+        red: Float,
+        green: Float,
+        blue: Float,
+        result: FloatArray
+    ) {
         val n = lut.size
         val rx = red.coerceIn(0f, 1f) * (n - 1)
         val gx = green.coerceIn(0f, 1f) * (n - 1)
@@ -258,7 +266,6 @@ object ColorEngine {
             return lut.values[index]
         }
 
-        val result = FloatArray(3)
         for (c in 0..2) {
             val c000 = at(r0, g0, b0, c)
             val c100 = at(r1, g0, b0, c)
@@ -276,6 +283,5 @@ object ColorEngine {
             val c1 = c01 * (1f - fg) + c11 * fg
             result[c] = c0 * (1f - fb) + c1 * fb
         }
-        return result
     }
 }
