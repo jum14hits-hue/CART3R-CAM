@@ -507,7 +507,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val maxZoom = getMaxZoom()
-        listOf(1f, 2f, 3f).filter { it <= maxZoom + 0.01f }.forEach { value ->
+        listOf(1f, 2f, 3f).forEach { value ->
             val zoomButton = button("${value.toInt()}×", { setZoom(value) })
             zoomButtons[value] = zoomButton
             bar.addView(zoomButton)
