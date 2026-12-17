@@ -622,6 +622,7 @@ class MainActivity : AppCompatActivity() {
             cameraId = id
             chars = cameraManager.getCameraCharacteristics(id)
             configureSizes()
+            updateZoomUi()
             opening = true
 
             cameraManager.openCamera(
