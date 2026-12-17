@@ -9,7 +9,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="CART3R CAM"
+        android:label="CamAI"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
