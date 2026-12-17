@@ -138,12 +138,12 @@ class MainActivity : AppCompatActivity() {
         ) {
             buildCameraScreen()
         } else {
-            toast("Cần quyền camera để sử dụng CART3R CAM")
+            toast("Cần quyền camera để sử dụng CamAI")
         }
     }
 
     private fun startCameraThread() {
-        cameraThread = HandlerThread("CART3R-Camera").also {
+        cameraThread = HandlerThread("CamAI-Camera").also {
             it.start()
         }
         cameraHandler = Handler(cameraThread!!.looper)
@@ -456,7 +456,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         bar.addView(
-            text("CART3R", 17f, gold, true),
+            text("CamAI", 17f, gold, true),
             LinearLayout.LayoutParams(0, dp(42), 1f)
         )
 
@@ -725,7 +725,7 @@ class MainActivity : AppCompatActivity() {
 
                     val file = File(
                         cacheDir,
-                        "CART3R_${System.currentTimeMillis()}.jpg"
+                        "CamAI_System.currentTimeMillis()}.jpg"
                     )
                     FileOutputStream(file).use { it.write(bytes) }
 
@@ -1226,7 +1226,7 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         scroll.addView(panel)
         val dialog = AlertDialog.Builder(this)
-            .setTitle("CART3R STYLE PAD")
+            .setTitle("CamAI Style Pad")
             .setView(scroll)
             .setPositiveButton("XONG", null)
             .setNegativeButton("ĐÓNG", null)
@@ -1317,9 +1317,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun chooseAnalogEffect() {
-        val options = arrayOf("OFF", "NTSC", "VHS", "NTSC + VHS")
+        val options = arrayOf("OFF", "NTSC", "VHS", "NTSC + VHS", "MINECRAFT")
         AlertDialog.Builder(this)
-            .setTitle("Giả lập analog / retro")
+            .setTitle("Hiệu ứng ảnh")
             .setSingleChoiceItems(options, options.indexOf(selectedEffect).coerceAtLeast(0)) { dialog, which ->
                 selectedEffect = options[which]
                 dialog.dismiss()
@@ -1466,7 +1466,7 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(panel)
 
         AlertDialog.Builder(this)
-            .setTitle("CART3R PRO")
+            .setTitle("CamAI PRO")
             .setView(scroll)
             .setPositiveButton("ĐÓNG", null)
             .show()
@@ -1605,7 +1605,7 @@ class MainActivity : AppCompatActivity() {
 
         val header = horizontal()
         header.addView(
-            text("CART3R EDITOR", 17f, gold, true),
+            text("CamAI Studio", 17f, gold, true),
             LinearLayout.LayoutParams(0, dp(44), 1f)
         )
         header.addView(button("ĐÓNG", {
