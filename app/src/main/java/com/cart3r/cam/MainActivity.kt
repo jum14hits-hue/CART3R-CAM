@@ -4,9 +4,12 @@ package com.cart3r.cam
 import android.Manifest
 import android.app.AlertDialog
 import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.hardware.camera2.*
 import android.media.Image
 import android.media.ImageReader
@@ -20,6 +23,7 @@ import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -43,12 +47,19 @@ class MainActivity : AppCompatActivity() {
 
     private var chars: CameraCharacteristics? = null
     private var jpegSize: android.util.Size? = null
+    private var previewSize: android.util.Size? = null
     private var rawSize: android.util.Size? = null
 
     private var opening = false
     private var busy = false
     private var rawEnabled = false
     private var zoomValue = 1f
+    private val zoomButtons = linkedMapOf<Float, TextView>()
+    private var zoomWheel: ZoomWheelView? = null
+    private var aspectOverlay: AspectOverlayView? = null
+    private var aspectButton: TextView? = null
+    private var stylePreviewSequence = 0
+    private var styleDemoBitmap: Bitmap? = null
 
     private var resolution = "12MP"
     private var rawMode = "JPEG"
@@ -60,6 +71,13 @@ class MainActivity : AppCompatActivity() {
 
     private var selectedLook = "Tự nhiên"
     private var filterStrength = 100
+    private var selectedEffect = "OFF"
+    private var styleTone = 0
+    private var styleColor = 0
+    private var customLut: ColorEngine.Lut3D? = null
+    private val imageExecutor = Executors.newSingleThreadExecutor()
+    private var renderSequence = 0
+    private var isRendering = false
 
     private var isoValue = 0
     private var shutterValue = 0L
@@ -82,13 +100,7 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionCode = 1001
 
-    private val looks = arrayOf(
-        "Tự nhiên", "OPPO Natural", "Hasselblad",
-        "Vivo Zeiss", "Leica", "ARRI 2049",
-        "Kodak Gold", "Kodak Portra", "Fuji Chrome",
-        "Fuji Velvia", "Cinematic", "Vivid",
-        "Pastel", "Moody", "Vintage", "B&W"
-    )
+    private val looks = ColorEngine.profileNames.toTypedArray()
 
     private val gold = Color.rgb(222, 190, 125)
     private val dark = Color.rgb(13, 14, 15)
@@ -127,12 +139,12 @@ class MainActivity : AppCompatActivity() {
         ) {
             buildCameraScreen()
         } else {
-            toast("Cần quyền camera để sử dụng CART3R CAM")
+            toast("Cần quyền camera để sử dụng CamAI")
         }
     }
 
     private fun startCameraThread() {
-        cameraThread = HandlerThread("CART3R-Camera").also {
+        cameraThread = HandlerThread("CamAI-Camera").also {
             it.start()
         }
         cameraHandler = Handler(cameraThread!!.looper)
@@ -208,25 +220,42 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildCameraScreen() {
         closeCamera()
+        zoomButtons.clear()
+        zoomWheel = null
+        aspectButton = null
 
         root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
 
         texture = TextureView(this)
-        root.addView(
-            texture,
-            FrameLayout.LayoutParams(-1, -1)
+        root.addView(texture, FrameLayout.LayoutParams(-1, -1))
+
+        aspectOverlay = AspectOverlayView(this)
+        root.addView(aspectOverlay, FrameLayout.LayoutParams(-1, -1))
+
+        val scaleDetector = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    setZoom(zoomValue * detector.scaleFactor)
+                    return true
+                }
+            }
         )
+        texture.setOnTouchListener { _, event ->
+            scaleDetector.onTouchEvent(event)
+            true
+        }
 
         texture.surfaceTextureListener =
             object : TextureView.SurfaceTextureListener {
-
                 override fun onSurfaceTextureAvailable(
                     surface: SurfaceTexture,
                     width: Int,
                     height: Int
                 ) {
+                    configureTransform(width, height)
                     openCamera()
                 }
 
@@ -234,15 +263,13 @@ class MainActivity : AppCompatActivity() {
                     surface: SurfaceTexture,
                     width: Int,
                     height: Int
-                ) = Unit
+                ) {
+                    configureTransform(width, height)
+                    aspectOverlay?.invalidate()
+                }
 
-                override fun onSurfaceTextureDestroyed(
-                    surface: SurfaceTexture
-                ): Boolean = true
-
-                override fun onSurfaceTextureUpdated(
-                    surface: SurfaceTexture
-                ) = Unit
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
             }
 
         buildTopBar()
@@ -259,6 +286,183 @@ class MainActivity : AppCompatActivity() {
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
 
+    private fun configureTransform(viewWidth: Int, viewHeight: Int) {
+        val size = previewSize ?: return
+        if (viewWidth <= 0 || viewHeight <= 0) return
+
+        val sensorOrientation = chars?.get(
+            CameraCharacteristics.SENSOR_ORIENTATION
+        ) ?: 90
+        val displayDegrees = windowManager.defaultDisplay.rotation * 90
+        val rotation = (sensorOrientation - displayDegrees + 360) % 360
+
+        val sourceWidth = size.width.toFloat()
+        val sourceHeight = size.height.toFloat()
+        val rotatedWidth = if (rotation == 90 || rotation == 270) sourceHeight else sourceWidth
+        val rotatedHeight = if (rotation == 90 || rotation == 270) sourceWidth else sourceHeight
+
+        // Center-crop the correctly rotated preview buffer into the portrait TextureView.
+        val scale = max(viewWidth / rotatedWidth, viewHeight / rotatedHeight)
+        val dx = (viewWidth - rotatedWidth * scale) / 2f
+        val dy = (viewHeight - rotatedHeight * scale) / 2f
+
+        val matrix = Matrix()
+        val values = when (rotation) {
+            90 -> floatArrayOf(
+                0f, -scale, dx + sourceHeight * scale,
+                scale, 0f, dy,
+                0f, 0f, 1f
+            )
+            180 -> floatArrayOf(
+                -scale, 0f, dx + sourceWidth * scale,
+                0f, -scale, dy + sourceHeight * scale,
+                0f, 0f, 1f
+            )
+            270 -> floatArrayOf(
+                0f, scale, dx,
+                -scale, 0f, dy + sourceWidth * scale,
+                0f, 0f, 1f
+            )
+            else -> floatArrayOf(
+                scale, 0f, dx,
+                0f, scale, dy,
+                0f, 0f, 1f
+            )
+        }
+        matrix.setValues(values)
+        texture.setTransform(matrix)
+    }
+
+    private inner class AspectOverlayView(context: Context) : View(context) {
+        private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x88000000.toInt()
+            style = Paint.Style.FILL
+        }
+        private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = gold
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+        }
+        private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x55FFFFFF
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val parts = aspect.split(":")
+            val rawRatio = if (parts.size == 2) {
+                (parts[0].toFloatOrNull() ?: 4f) /
+                    (parts[1].toFloatOrNull() ?: 3f)
+            } else 4f / 3f
+            val ratio = if (width < height && rawRatio > 1f) {
+                1f / rawRatio
+            } else rawRatio
+
+            val frameWidth: Float
+            val frameHeight: Float
+            if (width.toFloat() / height.coerceAtLeast(1) > ratio) {
+                frameHeight = height.toFloat()
+                frameWidth = frameHeight * ratio
+            } else {
+                frameWidth = width.toFloat()
+                frameHeight = frameWidth / ratio
+            }
+            val left = (width - frameWidth) / 2f
+            val top = (height - frameHeight) / 2f
+            val frame = RectF(left, top, left + frameWidth, top + frameHeight)
+
+            val outside = Path().apply {
+                fillType = Path.FillType.EVEN_ODD
+                addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
+                addRect(frame, Path.Direction.CCW)
+            }
+            canvas.drawPath(outside, maskPaint)
+            canvas.drawRect(frame, framePaint)
+
+            val thirdW = frameWidth / 3f
+            val thirdH = frameHeight / 3f
+            for (i in 1..2) {
+                canvas.drawLine(left + thirdW * i, top, left + thirdW * i, top + frameHeight, guidePaint)
+                canvas.drawLine(left, top + thirdH * i, left + frameWidth, top + thirdH * i, guidePaint)
+            }
+        }
+    }
+
+    private inner class ZoomWheelView(context: Context) : View(context) {
+        private val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC101112.toInt() }
+        private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCCFFFFFF.toInt()
+            strokeWidth = dp(1).toFloat()
+        }
+        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = gold
+            strokeWidth = dp(2).toFloat()
+        }
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = sp(10f)
+            textAlign = Paint.Align.CENTER
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            canvas.drawRoundRect(0f, 0f, w, h, dp(16).toFloat(), dp(16).toFloat(), panelPaint)
+            val maxZoom = getMaxZoom()
+            val center = w / 2f
+            for (i in 0..40) {
+                val x = w * i / 40f
+                val major = i % 5 == 0
+                val tickHeight = if (major) dp(17).toFloat() else dp(8).toFloat()
+                canvas.drawLine(x, h - dp(8) - tickHeight, x, h - dp(8).toFloat(), tickPaint)
+                if (major) {
+                    val value = 1f + (maxZoom - 1f) * i / 40f
+                    canvas.drawText(String.format(Locale.US, "%.1f×", value), x, dp(13).toFloat(), labelPaint)
+                }
+            }
+            canvas.drawLine(center, dp(18).toFloat(), center, h - dp(5).toFloat(), activePaint)
+            canvas.drawText(
+                String.format(Locale.US, "%.2f×", zoomValue),
+                center,
+                h - dp(23).toFloat(),
+                labelPaint
+            )
+        }
+
+        override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    val fraction = (event.x / width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val maxZoom = getMaxZoom()
+                    setZoom(1f + (maxZoom - 1f) * fraction)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
+            }
+            return true
+        }
+    }
+
+    private fun sp(value: Float): Float =
+        value * resources.displayMetrics.scaledDensity
+
+    private fun getMaxZoom(): Float = (
+        chars?.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+    ).coerceAtLeast(1f)
+
+    private fun updateZoomUi() {
+        val nearest = zoomButtons.keys.minByOrNull { abs(it - zoomValue) }
+        zoomButtons.forEach { (value, view) ->
+            val selected = value == nearest
+            view.background = rounded(if (selected) gold else 0xCC292C2D.toInt(), 24)
+            view.setTextColor(if (selected) dark else Color.WHITE)
+        }
+        zoomWheel?.invalidate()
+    }
+
     private fun buildTopBar() {
         val bar = horizontal().apply {
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -266,7 +470,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         bar.addView(
-            text("CART3R", 17f, gold, true),
+            text("CamAI", 17f, gold, true),
             LinearLayout.LayoutParams(0, dp(42), 1f)
         )
 
@@ -298,26 +502,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildZoomBar() {
+        val wheel = ZoomWheelView(this)
+        zoomWheel = wheel
+        val wheelParams = FrameLayout.LayoutParams(
+            -1, dp(62),
+            Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+        ).apply {
+            leftMargin = dp(18)
+            rightMargin = dp(18)
+            bottomMargin = dp(310)
+        }
+        root.addView(wheel, wheelParams)
+
         val bar = horizontal().apply {
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = rounded(0xAA151515.toInt(), 28)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            background = rounded(0xCC151515.toInt(), 28)
         }
 
+        val maxZoom = getMaxZoom()
         listOf(1f, 2f, 3f).forEach { value ->
-            bar.addView(button(
-                "${value.toInt()}×",
-                { setZoom(value) },
-                zoomValue == value
-            ))
+            val zoomButton = button("${value.toInt()}×", { setZoom(value) })
+            zoomButtons[value] = zoomButton
+            bar.addView(zoomButton)
         }
 
         val params = FrameLayout.LayoutParams(
-            -2, dp(48),
+            -2, dp(46),
             Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
         )
-        params.bottomMargin = dp(220)
+        params.bottomMargin = dp(250)
         root.addView(bar, params)
+        updateZoomUi()
     }
 
     private fun buildBottomBar() {
@@ -340,6 +556,7 @@ class MainActivity : AppCompatActivity() {
         ))
         status.addView(button(selectedLook, { showLooks() }))
         bottom.addView(status)
+        bottom.addView(button("STYLE PAD · LUT · VHS", { showStylePad() }, true))
 
         val modes = horizontal().apply {
             gravity = Gravity.CENTER
@@ -381,7 +598,8 @@ class MainActivity : AppCompatActivity() {
         shutterParams.setMargins(dp(28), 0, dp(28), 0)
         shutterRow.addView(shutter, shutterParams)
 
-        shutterRow.addView(button("TỶ LỆ", { chooseAspect() }))
+        aspectButton = button("TỶ LỆ $aspect", { chooseAspect() })
+        shutterRow.addView(aspectButton)
         bottom.addView(shutterRow)
 
         root.addView(
@@ -392,8 +610,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshCameraLabels() {
         if (!::root.isInitialized) return
-        // Cập nhật trạng thái mà không đóng/mở lại camera.
-        // Các nút sẽ được dựng lại ở lần mở màn hình tiếp theo.
+        updateZoomUi()
+        aspectButton?.text = "TỶ LỆ $aspect"
+        aspectOverlay?.invalidate()
     }
     
     private fun openCamera() {
@@ -417,6 +636,7 @@ class MainActivity : AppCompatActivity() {
             cameraId = id
             chars = cameraManager.getCameraCharacteristics(id)
             configureSizes()
+            updateZoomUi()
             opening = true
 
             cameraManager.openCamera(
@@ -473,6 +693,21 @@ class MainActivity : AppCompatActivity() {
             sizes.minByOrNull { abs(megapixels(it) - 12.0) }
         }
 
+        val previewSizes = map.getOutputSizes(SurfaceTexture::class.java)?.toList()
+            ?: emptyList()
+        val targetRatio = jpegSize!!.width.toDouble() / jpegSize!!.height.toDouble()
+        previewSize = previewSizes
+            .filter { it.width <= 1920 && it.height <= 1920 }
+            .minByOrNull {
+                val ratio = it.width.toDouble() / it.height.toDouble()
+                abs(ratio - targetRatio) * 1000.0 +
+                    abs(it.width.toLong() * it.height - 1920L * 1080L) / 1_000_000.0
+            } ?: previewSizes.maxByOrNull { it.width.toLong() * it.height }
+        if (previewSize == null) {
+            toast("Camera không cung cấp kích thước preview phù hợp")
+            return
+        }
+
         val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
             ?.toList() ?: emptyList()
 
@@ -499,7 +734,9 @@ class MainActivity : AppCompatActivity() {
             jpegReader?.close()
             rawReader?.close()
 
-            surfaceTexture.setDefaultBufferSize(size.width, size.height)
+            val preview = previewSize ?: throw IllegalStateException("Preview size chưa được khởi tạo")
+            surfaceTexture.setDefaultBufferSize(preview.width, preview.height)
+            configureTransform(texture.width, texture.height)
             previewSurface = Surface(surfaceTexture)
 
             jpegReader = ImageReader.newInstance(
@@ -518,7 +755,7 @@ class MainActivity : AppCompatActivity() {
 
                     val file = File(
                         cacheDir,
-                        "CART3R_${System.currentTimeMillis()}.jpg"
+                        "CamAI_System.currentTimeMillis()}.jpg"
                     )
                     FileOutputStream(file).use { it.write(bytes) }
 
@@ -783,12 +1020,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setZoom(value: Float) {
-        val maxZoom = chars?.get(
-            CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM
-        ) ?: 1f
-
-        zoomValue = value.coerceIn(1f, maxZoom)
+        zoomValue = value.coerceIn(1f, getMaxZoom())
         updatePreview()
+        updateZoomUi()
     }
 
     private fun takePhoto() {
@@ -940,62 +1174,217 @@ class MainActivity : AppCompatActivity() {
         createSession()
     }
 
-    private fun showLooks() {
-        AlertDialog.Builder(this)
-            .setTitle("CART3R COLOR PROFILES")
-            .setSingleChoiceItems(
-                looks,
-                looks.indexOf(selectedLook).coerceAtLeast(0)
-            ) { dialog, which ->
-                selectedLook = looks[which]
-                dialog.dismiss()
-                showLookIntensity()
+    private fun showLooks() = showStylePad()
+
+    private fun showStylePad() {
+        val panel = vertical().apply {
+            setPadding(dp(18), dp(10), dp(18), dp(8))
+        }
+        panel.addView(text("XEM TRƯỚC STYLE / LUT", 13f, gold, true))
+
+        if (styleDemoBitmap == null || styleDemoBitmap?.isRecycled == true) {
+            styleDemoBitmap = makeStyleDemoBitmap()
+        }
+        val demo = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(0xFF202326.toInt(), 12)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(150)).apply {
+                bottomMargin = dp(8)
             }
+        }
+        panel.addView(demo)
+
+        panel.addView(text("PROFILE MÀU", 13f, gold, true))
+        val profileSpinner = Spinner(this)
+        profileSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, looks
+        )
+        profileSpinner.setSelection(looks.indexOf(selectedLook).coerceAtLeast(0))
+        profileSpinner.onItemSelectedListener =
+            object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(
+                    parent: android.widget.AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    selectedLook = looks[position]
+                    renderStyleSample(demo)
+                }
+            }
+        panel.addView(profileSpinner)
+
+        fun addStyleSlider(labelText: String, initial: Int, maxValue: Int, update: (Int) -> Unit) {
+            val label = text(labelText + ": " + initial, 12f)
+            panel.addView(label)
+            panel.addView(SeekBar(this).apply {
+                max = maxValue
+                progress = initial.coerceIn(0, maxValue)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (fromUser) {
+                            label.text = labelText + ": " + progress
+                            update(progress)
+                            renderStyleSample(demo)
+                        }
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+            })
+        }
+
+        addStyleSlider("Cường độ", filterStrength, 200) { filterStrength = it }
+        addStyleSlider("Tone", styleTone + 100, 200) { styleTone = it - 100 }
+        addStyleSlider("Color", styleColor + 100, 200) { styleColor = it - 100 }
+        panel.addView(button("HIỆU ỨNG: " + selectedEffect, { chooseAnalogEffect() }))
+        panel.addView(button(
+            if (customLut == null) "NẠP LUT 3D .CUBE" else "ĐỔI LUT 3D .CUBE",
+            { openLutPicker() }
+        ))
+        panel.addView(button("BỎ LUT ĐANG NẠP", {
+            customLut = null
+            toast("Đã bỏ LUT tùy chỉnh")
+            renderStyleSample(demo)
+        }))
+        panel.addView(text(
+            if (customLut == null) "Đang dùng profile tích hợp" else "LUT 3D: ${customLut?.size}³",
+            11f, Color.LTGRAY
+        ))
+
+        val scroll = ScrollView(this)
+        scroll.addView(panel)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("CamAI Style Pad")
+            .setView(scroll)
+            .setPositiveButton("XONG", null)
             .setNegativeButton("ĐÓNG", null)
+            .create()
+        dialog.setOnShowListener {
+            renderStyleSample(demo)
+        }
+        dialog.show()
+    }
+
+    private fun makeStyleDemoBitmap(): Bitmap {
+        val bitmap = Bitmap.createBitmap(480, 270, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val sky = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, 270f,
+                intArrayOf(
+                    Color.rgb(34, 63, 94),
+                    Color.rgb(225, 137, 94),
+                    Color.rgb(244, 194, 125)
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, 480f, 270f, sky)
+        val sun = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 218, 158) }
+        canvas.drawCircle(350f, 92f, 36f, sun)
+
+        val far = Path().apply {
+            moveTo(0f, 190f)
+            lineTo(82f, 95f)
+            lineTo(150f, 176f)
+            lineTo(240f, 82f)
+            lineTo(340f, 190f)
+            lineTo(420f, 118f)
+            lineTo(480f, 180f)
+            lineTo(480f, 270f)
+            lineTo(0f, 270f)
+            close()
+        }
+        canvas.drawPath(far, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(63, 79, 83) })
+        val near = Path().apply {
+            moveTo(0f, 220f)
+            lineTo(105f, 157f)
+            lineTo(210f, 225f)
+            lineTo(330f, 155f)
+            lineTo(480f, 225f)
+            lineTo(480f, 270f)
+            lineTo(0f, 270f)
+            close()
+        }
+        canvas.drawPath(near, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 48, 48) })
+        canvas.drawRect(0f, 240f, 480f, 270f, Paint().apply { color = 0xAA172A32.toInt() })
+        return bitmap
+    }
+
+    private fun renderStyleSample(preview: ImageView) {
+        val source = styleDemoBitmap ?: return
+        val token = ++stylePreviewSequence
+        val profile = selectedLook
+        val strength = filterStrength
+        val tone = styleTone
+        val color = styleColor
+        val effect = selectedEffect
+        val lut = customLut
+        imageExecutor.execute {
+            val output = try {
+                ColorEngine.apply(
+                    source, profile, strength, tone, color, effect, lut,
+                    1f, 1f, 0f, 0f, 0f
+                )
+            } catch (_: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (token != stylePreviewSequence || isFinishing || !preview.isAttachedToWindow) {
+                    output?.recycle()
+                    return@runOnUiThread
+                }
+                val old = (preview.drawable as? BitmapDrawable)?.bitmap
+                preview.setImageBitmap(output)
+                if (old != null && old !== source && old !== output && !old.isRecycled) {
+                    old.recycle()
+                }
+            }
+        }
+    }
+
+    private fun chooseAnalogEffect() {
+        val options = arrayOf("OFF", "NTSC", "VHS", "NTSC + VHS", "MINECRAFT")
+        AlertDialog.Builder(this)
+            .setTitle("Hiệu ứng ảnh")
+            .setSingleChoiceItems(options, options.indexOf(selectedEffect).coerceAtLeast(0)) { dialog, which ->
+                selectedEffect = options[which]
+                dialog.dismiss()
+                showStylePad()
+            }
+            .setNegativeButton("HỦY", null)
             .show()
     }
 
-    private fun showLookIntensity() {
-        val layout = vertical().apply {
-            setPadding(dp(20), dp(12), dp(20), dp(8))
+    private fun openLutPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            startActivityForResult(intent, 4202)
+        } catch (e: Exception) {
+            toast("Không mở được trình chọn LUT: " + e.message)
         }
+    }
 
-        val label = text(
-            "Cường độ màu: $filterStrength%",
-            14f,
-            Color.WHITE,
-            true
-        )
-        layout.addView(label)
-
-        val seek = SeekBar(this).apply {
-            max = 200
-            progress = filterStrength
-            setOnSeekBarChangeListener(
-                object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(
-                        bar: SeekBar?,
-                        progress: Int,
-                        fromUser: Boolean
-                    ) {
-                        filterStrength = progress
-                        label.text = "Cường độ màu: $progress%"
-                    }
-
-                    override fun onStartTrackingTouch(bar: SeekBar?) {}
-                    override fun onStopTrackingTouch(bar: SeekBar?) {}
-                }
-            )
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4202 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            try {
+                val cubeText = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: throw IllegalArgumentException("Không đọc được tệp LUT")
+                customLut = ColorEngine.parseCube(cubeText)
+                toast("Đã nạp LUT 3D: " + customLut?.size + "³")
+            } catch (e: Exception) {
+                customLut = null
+                toast("LUT không hợp lệ: " + (e.message ?: "lỗi định dạng"))
+            }
         }
-
-        layout.addView(seek)
-
-        AlertDialog.Builder(this)
-            .setTitle(selectedLook)
-            .setView(layout)
-            .setPositiveButton("ÁP DỤNG", null)
-            .setNegativeButton("HỦY", null)
-            .show()
     }
 
     private fun showProPanel() {
@@ -1107,7 +1496,7 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(panel)
 
         AlertDialog.Builder(this)
-            .setTitle("CART3R PRO")
+            .setTitle("CamAI PRO")
             .setView(scroll)
             .setPositiveButton("ĐÓNG", null)
             .show()
@@ -1161,8 +1550,10 @@ class MainActivity : AppCompatActivity() {
                 options.indexOf(aspect).coerceAtLeast(0)
             ) { dialog, which ->
                 aspect = options[which]
+                aspectButton?.text = "TỶ LỆ $aspect"
+                aspectOverlay?.invalidate()
                 dialog.dismiss()
-                toast("Đã chọn tỷ lệ $aspect")
+                toast("Đã chọn tỷ lệ $aspect · preview đã cập nhật")
             }
             .setNegativeButton("HỦY", null)
             .show()
@@ -1244,7 +1635,7 @@ class MainActivity : AppCompatActivity() {
 
         val header = horizontal()
         header.addView(
-            text("CART3R EDITOR", 17f, gold, true),
+            text("CamAI Studio", 17f, gold, true),
             LinearLayout.LayoutParams(0, dp(44), 1f)
         )
         header.addView(button("ĐÓNG", {
@@ -1336,6 +1727,7 @@ class MainActivity : AppCompatActivity() {
         screen.addView(actions)
 
         setContentView(screen)
+        renderEdited(preview)
     }
 
     private fun addEditSlider(
@@ -1376,43 +1768,51 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderEdited(preview: ImageView) {
         val source = originalBitmap ?: return
+        val token = ++renderSequence
+        val look = selectedLook
+        val strength = filterStrength
+        val tone = styleTone
+        val color = styleColor
+        val effect = selectedEffect
+        val lut = customLut
+        val sat = saturation
+        val con = contrast
+        val exp = exposure
+        val temp = temperature
+        val tintValue = tint
+        isRendering = true
 
-        try {
-            val saturationMatrix = ColorMatrix().apply {
-                setSaturation(saturation)
+        imageExecutor.execute {
+            val output = try {
+                ColorEngine.apply(
+                    source, look, strength, tone, color, effect, lut,
+                    sat, con, exp, temp, tintValue
+                )
+            } catch (e: Exception) {
+                null
             }
-
-            val values = floatArrayOf(
-                contrast, 0f, 0f, 0f, exposure * 255f + temperature * 35f,
-                0f, contrast, 0f, 0f, exposure * 255f + tint * 15f,
-                0f, 0f, contrast, 0f, exposure * 255f - temperature * 35f,
-                0f, 0f, 0f, 1f, 0f
-            )
-
-            val toneMatrix = ColorMatrix(values)
-            saturationMatrix.postConcat(toneMatrix)
-
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(saturationMatrix)
+            runOnUiThread {
+                if (token != renderSequence || originalBitmap !== source || isFinishing) {
+                    output?.recycle()
+                    return@runOnUiThread
+                }
+                isRendering = false
+                if (output == null) {
+                    toast("Không xử lý được ảnh màu.")
+                } else {
+                    editedBitmap?.recycle()
+                    editedBitmap = output
+                    preview.setImageBitmap(output)
+                }
             }
-
-            val output = Bitmap.createBitmap(
-                source.width,
-                source.height,
-                Bitmap.Config.ARGB_8888
-            )
-
-            Canvas(output).drawBitmap(source, 0f, 0f, paint)
-
-            editedBitmap?.recycle()
-            editedBitmap = output
-            preview.setImageBitmap(output)
-        } catch (e: Exception) {
-            toast("Lỗi xử lý màu: ${e.message}")
         }
     }
 
     private fun saveEdited() {
+        if (isRendering) {
+            toast("Đang xử lý màu, chờ một chút rồi lưu ảnh.")
+            return
+        }
         val source = editedBitmap ?: originalBitmap ?: return
 
         try {
@@ -1480,6 +1880,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun releaseBitmaps() {
+        renderSequence++
+        isRendering = false
         originalBitmap?.recycle()
         originalBitmap = null
 
@@ -1532,6 +1934,10 @@ class MainActivity : AppCompatActivity() {
         releaseBitmaps()
 
         cameraThread?.quitSafely()
+        imageExecutor.shutdownNow()
+        stylePreviewSequence++
+        styleDemoBitmap?.recycle()
+        styleDemoBitmap = null
         cameraThread = null
         cameraHandler = null
 
