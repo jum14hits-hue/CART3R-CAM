@@ -99,6 +99,7 @@ object ColorEngine {
 
     fun parseCube(text: String): Lut3D {
         var size = 0
+        var reading3dData = false
         val values = ArrayList<Float>()
         text.lineSequence().forEach { raw ->
             val line = raw.substringBefore('#').trim()
@@ -108,9 +109,11 @@ object ColorEngine {
                 "TITLE", "DOMAIN_MIN", "DOMAIN_MAX", "LUT_1D_SIZE" -> Unit
                 "LUT_3D_SIZE" -> {
                     size = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                    reading3dData = true
                 }
                 else -> {
-                    if (parts.size >= 3) {
+                    // Ignore optional 1D LUT samples; this parser consumes the 3D cube.
+                    if (reading3dData && parts.size >= 3) {
                         val r = parts[0].toFloatOrNull()
                         val g = parts[1].toFloatOrNull()
                         val b = parts[2].toFloatOrNull()
