@@ -47,6 +47,7 @@ class MainActivity : AppCompatActivity() {
 
     private var chars: CameraCharacteristics? = null
     private var jpegSize: android.util.Size? = null
+    private var previewSize: android.util.Size? = null
     private var rawSize: android.util.Size? = null
 
     private var opening = false
@@ -286,7 +287,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun configureTransform(viewWidth: Int, viewHeight: Int) {
-        val size = jpegSize ?: return
+        val size = previewSize ?: return
         if (viewWidth <= 0 || viewHeight <= 0) return
 
         val sensorOrientation = chars?.get(
@@ -295,27 +296,40 @@ class MainActivity : AppCompatActivity() {
         val displayDegrees = windowManager.defaultDisplay.rotation * 90
         val rotation = (sensorOrientation - displayDegrees + 360) % 360
 
-        val centerX = viewWidth / 2f
-        val centerY = viewHeight / 2f
-        val matrix = Matrix()
-        matrix.setTranslate(
-            centerX - size.width / 2f,
-            centerY - size.height / 2f
-        )
-        matrix.postRotate(rotation.toFloat(), centerX, centerY)
+        val sourceWidth = size.width.toFloat()
+        val sourceHeight = size.height.toFloat()
+        val rotatedWidth = if (rotation == 90 || rotation == 270) sourceHeight else sourceWidth
+        val rotatedHeight = if (rotation == 90 || rotation == 270) sourceWidth else sourceHeight
 
-        val bounds = RectF(
-            centerX - size.width / 2f,
-            centerY - size.height / 2f,
-            centerX + size.width / 2f,
-            centerY + size.height / 2f
-        )
-        matrix.mapRect(bounds)
-        val scale = max(
-            viewWidth / bounds.width(),
-            viewHeight / bounds.height()
-        )
-        matrix.postScale(scale, scale, centerX, centerY)
+        // Center-crop the correctly rotated preview buffer into the portrait TextureView.
+        val scale = max(viewWidth / rotatedWidth, viewHeight / rotatedHeight)
+        val dx = (viewWidth - rotatedWidth * scale) / 2f
+        val dy = (viewHeight - rotatedHeight * scale) / 2f
+
+        val matrix = Matrix()
+        val values = when (rotation) {
+            90 -> floatArrayOf(
+                0f, -scale, dx + sourceHeight * scale,
+                scale, 0f, dy,
+                0f, 0f, 1f
+            )
+            180 -> floatArrayOf(
+                -scale, 0f, dx + sourceWidth * scale,
+                0f, -scale, dy + sourceHeight * scale,
+                0f, 0f, 1f
+            )
+            270 -> floatArrayOf(
+                0f, scale, dx,
+                -scale, 0f, dy + sourceWidth * scale,
+                0f, 0f, 1f
+            )
+            else -> floatArrayOf(
+                scale, 0f, dx,
+                0f, scale, dy,
+                0f, 0f, 1f
+            )
+        }
+        matrix.setValues(values)
         texture.setTransform(matrix)
     }
 
@@ -679,6 +693,21 @@ class MainActivity : AppCompatActivity() {
             sizes.minByOrNull { abs(megapixels(it) - 12.0) }
         }
 
+        val previewSizes = map.getOutputSizes(SurfaceTexture::class.java)?.toList()
+            ?: emptyList()
+        val targetRatio = jpegSize!!.width.toDouble() / jpegSize!!.height.toDouble()
+        previewSize = previewSizes
+            .filter { it.width <= 1920 && it.height <= 1920 }
+            .minByOrNull {
+                val ratio = it.width.toDouble() / it.height.toDouble()
+                abs(ratio - targetRatio) * 1000.0 +
+                    abs(it.width.toLong() * it.height - 1920L * 1080L) / 1_000_000.0
+            } ?: previewSizes.maxByOrNull { it.width.toLong() * it.height }
+        if (previewSize == null) {
+            toast("Camera không cung cấp kích thước preview phù hợp")
+            return
+        }
+
         val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
             ?.toList() ?: emptyList()
 
@@ -705,7 +734,8 @@ class MainActivity : AppCompatActivity() {
             jpegReader?.close()
             rawReader?.close()
 
-            surfaceTexture.setDefaultBufferSize(size.width, size.height)
+            val preview = previewSize ?: throw IllegalStateException("Preview size chưa được khởi tạo")
+            surfaceTexture.setDefaultBufferSize(preview.width, preview.height)
             configureTransform(texture.width, texture.height)
             previewSurface = Surface(surfaceTexture)
 
