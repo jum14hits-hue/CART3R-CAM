@@ -164,13 +164,19 @@ object ColorEngine {
         val fade = profile.fade * amount
         val isNtsc = effect.contains("NTSC")
         val isVhs = effect.contains("VHS")
+        val isMinecraft = effect.contains("MINECRAFT")
+        val minecraftBlock = max(5, width / 240)
         val chromaShift = if (isVhs) 2 else if (isNtsc) 1 else 0
         val lutSample = FloatArray(3)
 
         for (y in 0 until height) {
             for (x in 0 until width) {
                 val index = y * width + x
-                val pixel = input[index]
+                val pixel = if (isMinecraft) {
+                    val sampleX = ((x / minecraftBlock) * minecraftBlock + minecraftBlock / 2).coerceAtMost(width - 1)
+                    val sampleY = ((y / minecraftBlock) * minecraftBlock + minecraftBlock / 2).coerceAtMost(height - 1)
+                    input[sampleY * width + sampleX]
+                } else input[index]
                 var r = Color.red(pixel) / 255f
                 var g = Color.green(pixel) / 255f
                 var b = Color.blue(pixel) / 255f
@@ -227,6 +233,13 @@ object ColorEngine {
                         g *= vignette
                         b *= vignette
                     }
+                }
+
+                if (isMinecraft) {
+                    // Chunky pixel blocks and a reduced colour palette create a Minecraft-inspired look.
+                    r = ((r.coerceIn(0f, 1f) * 4f + 0.5f).toInt() / 4f)
+                    g = ((g.coerceIn(0f, 1f) * 4f + 0.5f).toInt() / 4f)
+                    b = ((b.coerceIn(0f, 1f) * 4f + 0.5f).toInt() / 4f)
                 }
 
                 output[index] = Color.argb(
